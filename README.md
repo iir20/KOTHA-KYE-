@@ -108,7 +108,7 @@ chmod +x native/build_tinyasr_android.sh
 
 ## How GitHub Actions Builds the APK
 The workflow at `.github/workflows/build-debug-apk.yml`:
-1. Installs JDK 17, Android SDK/NDK/CMake, and Rust targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`).
+1. Installs JDK 17, Android SDK/NDK/CMake, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`). Optional legacy 32-bit ARM (`armv7-linux-androideabi`) builds with `INCLUDE_ARMV7=1` and `-C target-feature=+neon`.
 2. Caches Cargo and Gradle dependencies.
 3. Runs `native/build_tinyasr_android.sh` to clone `dkaraush/tinyasr`, compile `libtinyasr.a` (`--features c-api`), and download `models/bn.tzf.gz` + `silero_vad.onnx`.
 4. **Fails clearly** if `tinyasr.h`, `libtinyasr.a`, or `bn.tzf.gz` is missing or truncated.

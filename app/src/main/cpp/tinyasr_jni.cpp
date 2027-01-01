@@ -1,5 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <cstring>
 #include "tinyasr.h"
@@ -29,7 +31,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_asr_TinyAsrNativeBridge_nativeGetVersion(JNIEnv* env, jobject /* thiz */) {
-    const int ver = tinyasr_version();
+    const uint32_t ver = tinyasr_version();
     std::string s = "TinyASR C API v" + std::to_string(ver);
     return utf8ToJstring(env, s.c_str());
 }

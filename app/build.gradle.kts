@@ -24,7 +24,14 @@ android {
       (project.findProperty("withTinyAsrNative") as? String)?.toBoolean() == true
     buildConfigField("boolean", "TINYASR_NATIVE_ENABLED", withTinyAsrNative.toString())
     if (withTinyAsrNative) {
-      ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+      val includeArmv7 = (project.findProperty("includeArmv7") as? String)?.toBoolean() == true
+      ndk {
+        abiFilters += if (includeArmv7) {
+          listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        } else {
+          listOf("arm64-v8a", "x86_64")
+        }
+      }
       externalNativeBuild {
         cmake { cppFlags += listOf("-std=c++17", "-O3") }
       }
