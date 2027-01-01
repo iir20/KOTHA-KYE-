@@ -75,8 +75,22 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest
 
+      - name: Ensure debug.keystore exists for debugConfig signing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Build debug APK with native TinyASR
-        run: ./gradlew :app:assembleDebug -PwithTinyAsrNative=true --stacktrace
+        run: ./gradlew :app:assembleDebug -PwithTinyAsrNative=true
 
       - name: Verify debug APK does NOT request INTERNET permission
         run: |
