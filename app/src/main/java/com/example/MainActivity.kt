@@ -1,6 +1,8 @@
 package com.example
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -57,8 +59,8 @@ import com.example.ui.KothaKeyViewModel
 import com.example.ui.screens.DictationTestScreen
 import com.example.ui.screens.DictionaryScreen
 import com.example.ui.screens.PrivacyScreen
-import com.example.ui.screens.SetupScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SetupScreen
 import com.example.ui.theme.KothaKeyTheme
 
 private enum class AppTab(
@@ -86,7 +88,11 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            KothaKeyTheme(darkTheme = darkTheme) {
+            KothaKeyTheme(
+                darkTheme = darkTheme,
+                accentTheme = settings.accentTheme,
+                highContrast = settings.highContrastMode
+            ) {
                 KothaKeyApp(viewModel = vm)
             }
         }
@@ -105,6 +111,7 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
     val dictionaryWords by viewModel.dictionaryWords.collectAsStateWithLifecycle()
     val testInputText by viewModel.testInputText.collectAsStateWithLifecycle()
     val importFeedback by viewModel.importFeedback.collectAsStateWithLifecycle()
+    val backupFeedback by viewModel.backupFeedback.collectAsStateWithLifecycle()
     val showClearConfirm by viewModel.showClearConfirm.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.SETUP) }
@@ -119,9 +126,19 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
     val modelImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            viewModel.importLocalModel(uri)
-        }
+        if (uri != null) viewModel.importLocalModel(uri)
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importBackup(uri)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -152,6 +169,12 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
     }
     val launchModelPicker = {
         modelImportLauncher.launch(arrayOf("application/octet-stream", "application/gzip", "*/*"))
+    }
+    val copyDiagnostics = {
+        val report = viewModel.buildDiagnosticReport()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("KothaKey Diagnostics", report))
+        Unit
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -212,6 +235,7 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
                     if (showPrivacyScreen) {
                         PrivacyScreen(
                             modelInfo = modelInfo,
+                            onClearAllLocalData = { viewModel.clearAllLocalData() },
                             onBack = { showPrivacyScreen = false }
                         )
                     } else {
@@ -235,6 +259,8 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
                                 modelInfo = modelInfo,
                                 showClearConfirm = showClearConfirm,
                                 accessibilityLargeMode = settings.accessibilityLargeMode,
+                                keyCommitLatencyUs = viewModel.getLastKeyCommitLatencyUs(),
+                                suggestionLatencyMs = viewModel.getLastSuggestionLatencyMs(),
                                 onTextChange = viewModel::onTestInputChanged,
                                 onClearText = viewModel::clearTestInput,
                                 onDismissClearConfirm = viewModel::dismissClearConfirm,
@@ -242,7 +268,8 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
                                 onMicHoldStart = viewModel::startTestDictationHold,
                                 onMicHoldEnd = viewModel::stopTestDictationHold,
                                 onDismissError = viewModel.audioController::clearError,
-                                onRequestMicPermission = requestMic
+                                onRequestMicPermission = requestMic,
+                                onCopyDiagnostics = copyDiagnostics
                             )
 
                             AppTab.DICTIONARY -> DictionaryScreen(
@@ -255,9 +282,18 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
                             AppTab.SETTINGS -> SettingsScreen(
                                 settings = settings,
                                 modelInfo = modelInfo,
+                                backupFeedback = backupFeedback,
                                 onLanguageChange = viewModel::setDefaultLanguage,
                                 onThemeChange = viewModel::setThemeMode,
+                                onAccentChange = viewModel::setAccentTheme,
+                                onHighContrastChange = viewModel::setHighContrastMode,
                                 onHeightChange = viewModel::setKeyboardHeight,
+                                onOneHandedChange = viewModel::setOneHandedMode,
+                                onShowNumberRowChange = viewModel::setShowNumberRow,
+                                onKeyPreviewChange = viewModel::setKeyPreviewEnabled,
+                                onShowSuggestionsChange = viewModel::setShowSuggestions,
+                                onAutoCapEnglishChange = viewModel::setAutoCapitalizeEnglish,
+                                onDoubleSpacePeriodChange = viewModel::setDoubleSpacePeriod,
                                 onVibrationChange = viewModel::setVibrationEnabled,
                                 onSoundChange = viewModel::setSoundEnabled,
                                 onAutoSpaceChange = viewModel::setAutoSpace,
@@ -265,6 +301,11 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
                                 onNumberFormatChange = viewModel::setNumberFormat,
                                 onEnglishWordModeChange = viewModel::setEnglishWordMode,
                                 onAccessibilityModeChange = viewModel::setAccessibilityLargeMode,
+                                onClipboardEnabledChange = viewModel::setClipboardEnabled,
+                                onClipboardMaxItemsChange = viewModel::setClipboardMaxItems,
+                                onClipboardAutoClearChange = viewModel::setClipboardAutoClearHours,
+                                onExportBackup = { exportBackupLauncher.launch("kothakey-backup.json") },
+                                onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                                 onImportModel = launchModelPicker,
                                 onUnloadModel = viewModel::unloadModel,
                                 onOpenPrivacy = { showPrivacyScreen = true }

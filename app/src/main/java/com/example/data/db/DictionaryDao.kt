@@ -33,4 +33,7 @@ interface DictionaryDao {
 
     @Query("UPDATE dictionary_words SET usageCount = usageCount + 1, updatedAt = :now WHERE word = :word")
     suspend fun incrementUsage(word: String, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM dictionary_words")
+    suspend fun clearAll()
 }

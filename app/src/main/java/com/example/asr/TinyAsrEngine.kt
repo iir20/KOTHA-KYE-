@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -19,10 +18,9 @@ import java.util.zip.GZIPInputStream
 
 /**
  * Honest TinyASR offline engine wrapper.
- * - Verifies real native library (`libtinyasr_jni.so`) and model files (`bn.tzf` / `bn.tzf.gz`, `silero_vad.onnx`).
- * - Lazy-loads the model when dictation begins and supports releasing it when idle.
- * - Supports zero-permission offline file import via Android Storage Access Framework.
- * - NEVER returns fake or simulated transcripts, and NEVER makes network/cloud calls.
+ * - Uses TinyAsrEventParser for official JSON array events (commit/replace/partial/eou).
+ * - Lazy-loads model on first dictation and tracks real load timing.
+ * - Never emits fake transcripts and never makes network calls.
  */
 class TinyAsrEngine(private val context: Context) {
     private val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
@@ -76,7 +74,8 @@ class TinyAsrEngine(private val context: Context) {
             nativeLibraryVersion = nativeVersion,
             nativeError = TinyAsrNativeBridge.loadError,
             supportsPartialStreaming = supportsPartial,
-            isModelLoadedInMemory = modelsHandle != 0L
+            isModelLoadedInMemory = modelsHandle != 0L,
+            lastLoadTimeMs = lastModelLoadTimeMs
         )
     }
 
@@ -87,12 +86,10 @@ class TinyAsrEngine(private val context: Context) {
         )
         candidates.firstOrNull { it.exists() && it.length() > 0L }?.let { return it }
 
-        // Check bundled assets directory (do not extract until needed)
         val assetCandidates = listOf("models/bn.tzf", "models/bn.tzf.gz")
         for (assetPath in assetCandidates) {
             if (assetExists(assetPath)) {
-                val target = File(modelsDir, assetPath.substringAfterLast('/'))
-                return target // Virtual reference — extracted lazily in ensureModelsLoaded()
+                return File(modelsDir, assetPath.substringAfterLast('/'))
             }
         }
         return null
@@ -111,17 +108,15 @@ class TinyAsrEngine(private val context: Context) {
 
     private fun isLikelyValidModelFile(file: File): Boolean {
         if (!file.exists()) {
-            // Virtual asset not yet extracted — treat as valid until extraction verifies bytes.
-            val name = file.name
-            return assetExists("models/$name")
+            return assetExists("models/${file.name}")
         }
-        if (file.length() < 1024L * 1024L) return false // Real TinyASR pack is ~34 MiB
+        if (file.length() < 1024L * 1024L) return false
         if (file.name.endsWith(".gz")) {
             return runCatching {
                 FileInputStream(file).use { fis ->
                     val b1 = fis.read()
                     val b2 = fis.read()
-                    b1 == 0x1F && b2 == 0x8B // GZIP magic bytes
+                    b1 == 0x1F && b2 == 0x8B
                 }
             }.getOrDefault(false)
         }
@@ -132,7 +127,6 @@ class TinyAsrEngine(private val context: Context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return true
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        // Require at least 120 MB available before loading ~46 MB quantized model + buffers
         return !info.lowMemory && info.availMem >= 120L * 1024L * 1024L
     }
 
@@ -184,10 +178,10 @@ class TinyAsrEngine(private val context: Context) {
                 lastModelLoadTimeMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 refreshModelInfo()
                 Result.success(lastModelLoadTimeMs)
-            } catch (e: OutOfMemoryError) {
+            } catch (_: OutOfMemoryError) {
                 Result.failure(EngineException(DictationError.LowMemory))
             } catch (e: Exception) {
-                Result.failure(EngineException(DictationError.ModelCorrupt))
+                Result.failure(EngineException(DictationError.RecognitionFailed(e.message ?: "Model load error")))
             }
         }
     }
@@ -198,7 +192,7 @@ class TinyAsrEngine(private val context: Context) {
                 return@withContext Result.failure(EngineException(DictationError.ModelMissing))
             }
             if (sessionHandle != 0L) {
-                TinyAsrNativeBridge.nativeFreeSession(sessionHandle)
+                runCatching { TinyAsrNativeBridge.nativeFreeSession(sessionHandle) }
                 sessionHandle = 0L
             }
             val handle = TinyAsrNativeBridge.nativeCreateSession(modelsHandle, languageCode)
@@ -214,18 +208,18 @@ class TinyAsrEngine(private val context: Context) {
 
     /**
      * Pushes mono 16 kHz float PCM in [-1f, 1f] to the native TinyASR session.
-     * Returns any partial or committed text emitted by TinyASR JSON events.
+     * Parses official JSON event arrays via [TinyAsrEventParser].
      */
-    fun pushAudioSamples(pcmFloat: FloatArray, sampleCount: Int): Pair<String?, String?> {
+    fun pushAudioSamples(pcmFloat: FloatArray, sampleCount: Int): ParsedAsrEvents {
         val handle = sessionHandle
-        if (handle == 0L || sampleCount <= 0) return null to null
+        if (handle == 0L || sampleCount <= 0) return ParsedAsrEvents()
         val json = runCatching {
             TinyAsrNativeBridge.nativePushPcm(handle, pcmFloat, sampleCount)
         }.getOrNull().orEmpty()
-        return parseTinyAsrEvents(json)
+        return TinyAsrEventParser.parse(json)
     }
 
-    suspend fun finishSession(): Result<String> = mutex.withLock {
+    suspend fun finishSession(): Result<ParsedAsrEvents> = mutex.withLock {
         withContext(Dispatchers.IO) {
             val handle = sessionHandle
             if (handle == 0L) {
@@ -233,9 +227,7 @@ class TinyAsrEngine(private val context: Context) {
             }
             return@withContext try {
                 val json = TinyAsrNativeBridge.nativeFinishSession(handle)
-                val (partial, committed) = parseTinyAsrEvents(json)
-                val finalText = committed?.ifBlank { partial } ?: partial.orEmpty()
-                Result.success(finalText.trim())
+                Result.success(TinyAsrEventParser.parse(json))
             } catch (t: Throwable) {
                 Result.failure(EngineException(DictationError.RecognitionFailed(t.message ?: "Finish failed")))
             } finally {
@@ -259,10 +251,6 @@ class TinyAsrEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Imports a user-selected TinyASR model pack (bn.tzf, bn.tzf.gz, or silero_vad.onnx)
-     * into app-private internal storage using zero-permission SAF Uri.
-     */
     suspend fun importLocalModel(uri: Uri): ModelImportResult = withContext(Dispatchers.IO) {
         try {
             val resolver = context.contentResolver
@@ -331,17 +319,6 @@ class TinyAsrEngine(private val context: Context) {
             FileOutputStream(outFile).use { output -> input.copyTo(output) }
         }
         return outFile
-    }
-
-    private fun parseTinyAsrEvents(rawJson: String): Pair<String?, String?> {
-        if (rawJson.isBlank()) return null to null
-        return runCatching {
-            val obj = JSONObject(rawJson)
-            val partial = obj.optString("partial").takeIf { it.isNotBlank() }
-            val text = obj.optString("text").takeIf { it.isNotBlank() }
-            val committed = obj.optString("committed").takeIf { it.isNotBlank() } ?: text
-            partial to committed
-        }.getOrDefault(null to null)
     }
 
     class EngineException(val error: DictationError) : Exception(error.detailEn)

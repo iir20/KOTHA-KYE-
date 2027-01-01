@@ -18,10 +18,22 @@ enum class ThemeMode(val displayBn: String, val displayEn: String) {
     DARK("ডার্ক", "Dark")
 }
 
+enum class AccentTheme(val displayBn: String, val displayEn: String) {
+    TEAL("টিল", "River Teal"),
+    CRIMSON("লালচে", "Jamdani Crimson"),
+    AMBER("সোনালি", "Warm Amber")
+}
+
 enum class KeyboardHeight(val displayBn: String, val displayEn: String, val keyHeightDp: Int) {
-    SMALL("ছোট", "Small", 46),
-    MEDIUM("মাঝারি", "Medium", 52),
-    LARGE("বড়", "Large", 60)
+    SMALL("ছোট", "Small", 44),
+    MEDIUM("মাঝারি", "Medium", 50),
+    LARGE("বড়", "Large", 58)
+}
+
+enum class OneHandedMode(val displayBn: String, val displayEn: String) {
+    OFF("বন্ধ", "Off"),
+    LEFT("বাম", "Left"),
+    RIGHT("ডান", "Right")
 }
 
 enum class NumberFormatMode(val displayBn: String, val displayEn: String) {
@@ -38,13 +50,25 @@ enum class EnglishWordMode(val displayBn: String, val displayEn: String) {
 data class KothaKeySettings(
     val defaultLanguage: KeyboardLanguage = KeyboardLanguage.BANGLA,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val accentTheme: AccentTheme = AccentTheme.TEAL,
     val keyboardHeight: KeyboardHeight = KeyboardHeight.MEDIUM,
+    val oneHandedMode: OneHandedMode = OneHandedMode.OFF,
     val vibrationEnabled: Boolean = true,
     val soundEnabled: Boolean = false,
+    val showNumberRow: Boolean = false,
+    val keyPreviewEnabled: Boolean = true,
+    val showSuggestions: Boolean = true,
+    val autoCapitalizeEnglish: Boolean = true,
+    val doubleSpacePeriod: Boolean = true,
     val autoSpaceAfterDictation: Boolean = true,
     val autoPunctuation: Boolean = true,
+    val highContrastMode: Boolean = false,
     val numberFormatMode: NumberFormatMode = NumberFormatMode.BANGLA_DIGITS,
     val englishWordMode: EnglishWordMode = EnglishWordMode.KEEP_ENGLISH,
     val accessibilityLargeMode: Boolean = false,
-    val lastDictatedSentence: String = ""
+    val clipboardEnabled: Boolean = true,
+    val clipboardMaxItems: Int = 30,
+    val clipboardAutoClearHours: Int = 24,
+    val lastDictatedSentence: String = "",
+    val recentEmojis: List<String> = emptyList()
 )

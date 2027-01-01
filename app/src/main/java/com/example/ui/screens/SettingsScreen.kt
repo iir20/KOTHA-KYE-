@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,11 +38,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.asr.TinyAsrModelInfo
+import com.example.data.AccentTheme
 import com.example.data.EnglishWordMode
 import com.example.data.KeyboardHeight
 import com.example.data.KeyboardLanguage
 import com.example.data.KothaKeySettings
 import com.example.data.NumberFormatMode
+import com.example.data.OneHandedMode
 import com.example.data.ThemeMode
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -48,9 +52,18 @@ import com.example.data.ThemeMode
 fun SettingsScreen(
     settings: KothaKeySettings,
     modelInfo: TinyAsrModelInfo,
+    backupFeedback: String?,
     onLanguageChange: (KeyboardLanguage) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
+    onAccentChange: (AccentTheme) -> Unit,
+    onHighContrastChange: (Boolean) -> Unit,
     onHeightChange: (KeyboardHeight) -> Unit,
+    onOneHandedChange: (OneHandedMode) -> Unit,
+    onShowNumberRowChange: (Boolean) -> Unit,
+    onKeyPreviewChange: (Boolean) -> Unit,
+    onShowSuggestionsChange: (Boolean) -> Unit,
+    onAutoCapEnglishChange: (Boolean) -> Unit,
+    onDoubleSpacePeriodChange: (Boolean) -> Unit,
     onVibrationChange: (Boolean) -> Unit,
     onSoundChange: (Boolean) -> Unit,
     onAutoSpaceChange: (Boolean) -> Unit,
@@ -58,6 +71,11 @@ fun SettingsScreen(
     onNumberFormatChange: (NumberFormatMode) -> Unit,
     onEnglishWordModeChange: (EnglishWordMode) -> Unit,
     onAccessibilityModeChange: (Boolean) -> Unit,
+    onClipboardEnabledChange: (Boolean) -> Unit,
+    onClipboardMaxItemsChange: (Int) -> Unit,
+    onClipboardAutoClearChange: (Int) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onImportModel: () -> Unit,
     onUnloadModel: () -> Unit,
     onOpenPrivacy: () -> Unit,
@@ -77,20 +95,17 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Everything is stored locally on your phone.",
+                    text = "সব সেটিংস সাথে সাথে ফোনের ভেতরেই সংরক্ষিত হয়।",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // General Layout & Appearance
+        // Appearance & Layout
         item {
             SettingsSectionCard("কিবোর্ড ও থিম · Appearance", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
-                ChipSettingRow(
-                    titleBn = "ডিফল্ট ভাষা",
-                    subtitleEn = "Default keyboard language"
-                ) {
+                ChipSettingRow("ডিফল্ট ভাষা", "Default keyboard language") {
                     KeyboardLanguage.entries.forEach { lang ->
                         FilterChip(
                             selected = settings.defaultLanguage == lang,
@@ -101,10 +116,7 @@ fun SettingsScreen(
                     }
                 }
                 SectionDivider()
-                ChipSettingRow(
-                    titleBn = "থিম",
-                    subtitleEn = "System / Light / Dark"
-                ) {
+                ChipSettingRow("থিম মোড", "System / Light / Dark") {
                     ThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.themeMode == mode,
@@ -115,15 +127,40 @@ fun SettingsScreen(
                     }
                 }
                 SectionDivider()
-                ChipSettingRow(
-                    titleBn = "কিবোর্ড উচ্চতা",
-                    subtitleEn = "Key height for comfortable typing"
-                ) {
+                ChipSettingRow("অ্যাকসেন্ট রঙ", "Keyboard & mic accent theme") {
+                    AccentTheme.entries.forEach { accent ->
+                        FilterChip(
+                            selected = settings.accentTheme == accent,
+                            onClick = { onAccentChange(accent) },
+                            label = { Text(accent.displayBn) }
+                        )
+                    }
+                }
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "হাই কনট্রাস্ট মোড",
+                    subtitleEn = "Crisper key borders and pure black/white surfaces",
+                    checked = settings.highContrastMode,
+                    testTag = "high_contrast_switch",
+                    onCheckedChange = onHighContrastChange
+                )
+                SectionDivider()
+                ChipSettingRow("কিবোর্ড উচ্চতা", "Key height for comfortable typing") {
                     KeyboardHeight.entries.forEach { height ->
                         FilterChip(
                             selected = settings.keyboardHeight == height,
                             onClick = { onHeightChange(height) },
                             label = { Text(height.displayBn) }
+                        )
+                    }
+                }
+                SectionDivider()
+                ChipSettingRow("এক-হাতে টাইপিং মোড", "One-handed keyboard layout") {
+                    OneHandedMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.oneHandedMode == mode,
+                            onClick = { onOneHandedChange(mode) },
+                            label = { Text(mode.displayBn) }
                         )
                     }
                 }
@@ -138,9 +175,49 @@ fun SettingsScreen(
             }
         }
 
-        // Tactile Feedback
+        // Fast Typing Controls
         item {
-            SettingsSectionCard("স্পর্শ ও শব্দ · Feedback", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
+            SettingsSectionCard("টাইপিং ও স্পর্শ · Typing", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
+                SwitchSettingRow(
+                    titleBn = "উপরে সংখ্যা সারি",
+                    subtitleEn = "Show dedicated number row above letters",
+                    checked = settings.showNumberRow,
+                    testTag = "number_row_switch",
+                    onCheckedChange = onShowNumberRowChange
+                )
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "কী প্রিভিউ পপআপ",
+                    subtitleEn = "Show magnified letter bubble while pressing keys",
+                    checked = settings.keyPreviewEnabled,
+                    testTag = "key_preview_switch",
+                    onCheckedChange = onKeyPreviewChange
+                )
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "শব্দ সাজেশন বার",
+                    subtitleEn = "Show local Bangla/Banglish suggestions above keyboard",
+                    checked = settings.showSuggestions,
+                    testTag = "suggestions_switch",
+                    onCheckedChange = onShowSuggestionsChange
+                )
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "ইংরেজি অটো-ক্যাপিটাল",
+                    subtitleEn = "Capitalize first letter of English sentences",
+                    checked = settings.autoCapitalizeEnglish,
+                    testTag = "autocap_switch",
+                    onCheckedChange = onAutoCapEnglishChange
+                )
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "ডাবল স্পেসে দাঁড়ি/ডট",
+                    subtitleEn = "Tap space twice for । (Bangla) or . (English)",
+                    checked = settings.doubleSpacePeriod,
+                    testTag = "doublespace_switch",
+                    onCheckedChange = onDoubleSpacePeriodChange
+                )
+                SectionDivider()
                 SwitchSettingRow(
                     titleBn = "কী ভাইব্রেশন",
                     subtitleEn = "Haptic feedback on key tap",
@@ -159,9 +236,42 @@ fun SettingsScreen(
             }
         }
 
+        // Clipboard Settings
+        item {
+            SettingsSectionCard("ক্লিপবোর্ড · Clipboard", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
+                SwitchSettingRow(
+                    titleBn = "ক্লিপবোর্ড হিস্ট্রি চালু রাখুন",
+                    subtitleEn = "Local only; password fields are never captured",
+                    checked = settings.clipboardEnabled,
+                    testTag = "clipboard_enabled_switch",
+                    onCheckedChange = onClipboardEnabledChange
+                )
+                SectionDivider()
+                ChipSettingRow("সর্বোচ্চ ক্লিপ সংখ্যা", "Maximum unpinned items kept") {
+                    listOf(15, 30, 50, 100).forEach { count ->
+                        FilterChip(
+                            selected = settings.clipboardMaxItems == count,
+                            onClick = { onClipboardMaxItemsChange(count) },
+                            label = { Text("$count") }
+                        )
+                    }
+                }
+                SectionDivider()
+                ChipSettingRow("স্বয়ংক্রিয় মুছে ফেলা", "Auto-clear unpinned clips (pinned stay saved)") {
+                    listOf(1 to "১ ঘণ্টা", 6 to "৬ ঘণ্টা", 24 to "২৪ ঘণ্টা", 0 to "কখনো নয়").forEach { (hours, label) ->
+                        FilterChip(
+                            selected = settings.clipboardAutoClearHours == hours,
+                            onClick = { onClipboardAutoClearChange(hours) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+
         // Voice & Rule-based Bangla Text Intelligence
         item {
-            SettingsSectionCard("বাংলা ভয়েস ও টেক্সট · Intelligence", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
+            SettingsSectionCard("বাংলা ভয়েস ও টেক্সট · Voice", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
                 SwitchSettingRow(
                     titleBn = "ডিকটেশনের পর অটো স্পেস",
                     subtitleEn = "Automatically append a space after dictated text",
@@ -178,40 +288,62 @@ fun SettingsScreen(
                     onCheckedChange = onAutoPunctuationChange
                 )
                 SectionDivider()
-                ChipSettingRow(
-                    titleBn = "সংখ্যা ফরম্যাট",
-                    subtitleEn = "How spoken Bangla numbers are written"
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        NumberFormatMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.numberFormatMode == mode,
-                                onClick = { onNumberFormatChange(mode) },
-                                label = { Text(mode.displayBn) }
-                            )
-                        }
+                ChipSettingRow("সংখ্যা ফরম্যাট", "How spoken Bangla numbers are written") {
+                    NumberFormatMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.numberFormatMode == mode,
+                            onClick = { onNumberFormatChange(mode) },
+                            label = { Text(mode.displayBn) }
+                        )
                     }
                 }
                 SectionDivider()
-                ChipSettingRow(
-                    titleBn = "ইংরেজি শব্দের ব্যবহার",
-                    subtitleEn = "Facebook, WhatsApp, office, meeting, class..."
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        EnglishWordMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.englishWordMode == mode,
-                                onClick = { onEnglishWordModeChange(mode) },
-                                label = { Text(mode.displayBn) }
-                            )
-                        }
+                ChipSettingRow("ইংরেজি শব্দের ব্যবহার", "Facebook, WhatsApp, office, meeting, class...") {
+                    EnglishWordMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.englishWordMode == mode,
+                            onClick = { onEnglishWordModeChange(mode) },
+                            label = { Text(mode.displayBn) }
+                        )
                     }
+                }
+            }
+        }
+
+        // Local Backup & Restore (SAF JSON, zero network/storage permissions)
+        item {
+            SettingsSectionCard("লোকাল ব্যাকআপ ও রিস্টোর · Backup", Modifier.fillMaxWidth().widthIn(max = 600.dp)) {
+                Text(
+                    text = "Export or import your settings, personal dictionary, and pinned clipboard items as a local JSON file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        modifier = Modifier.weight(1f).testTag("export_backup_btn")
+                    ) {
+                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("এক্সপোর্ট")
+                    }
+                    OutlinedButton(
+                        onClick = onImportBackup,
+                        modifier = Modifier.weight(1f).testTag("import_backup_btn")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ইমপোর্ট")
+                    }
+                }
+                if (!backupFeedback.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = backupFeedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -279,7 +411,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("গোপনীয়তা ও লাইসেন্স", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "ভয়েস ফোনেই থাকে · Apache 2.0 attribution",
+                            "ভয়েস ও ক্লিপবোর্ড ফোনেই থাকে · Clear All Local Data",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -350,6 +482,7 @@ private fun SwitchSettingRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChipSettingRow(
     titleBn: String,
@@ -361,7 +494,10 @@ private fun ChipSettingRow(
             Text(titleBn, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitleEn, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             chips()
         }
     }

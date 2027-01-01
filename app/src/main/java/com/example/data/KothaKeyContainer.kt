@@ -4,16 +4,19 @@ import android.content.Context
 import com.example.asr.TinyAsrEngine
 import com.example.data.db.KothaKeyDatabase
 
-/**
- * Lightweight manual DI container shared across MainActivity and KothaKeyImeService.
- * Strictly local — zero network clients, zero analytics, zero cloud APIs.
- */
 class KothaKeyContainer private constructor(context: Context) {
     private val appContext = context.applicationContext
     val database: KothaKeyDatabase = KothaKeyDatabase.getInstance(appContext)
     val dictionaryRepository: DictionaryRepository = DictionaryRepository(database.dictionaryDao())
+    val clipboardRepository: ClipboardRepository = ClipboardRepository(database.clipboardDao())
     val settingsRepository: SettingsRepository = SettingsRepository(appContext)
     val tinyAsrEngine: TinyAsrEngine = TinyAsrEngine(appContext)
+
+    @Volatile
+    var lastKeyCommitLatencyUs: Long = 0L
+
+    @Volatile
+    var lastSuggestionLatencyMs: Long = 0L
 
     companion object {
         @Volatile

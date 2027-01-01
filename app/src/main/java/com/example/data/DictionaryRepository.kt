@@ -43,6 +43,8 @@ class DictionaryRepository(private val dao: DictionaryDao) {
 
     suspend fun recordUsage(word: String) = dao.incrementUsage(word.trim())
 
+    suspend fun clearAll() = dao.clearAll()
+
     companion object {
         val DEFAULT_SEED_WORDS = listOf(
             DictionaryWord(word = "রাতুল", shortcut = "ratul", category = "নাম", usageCount = 5),

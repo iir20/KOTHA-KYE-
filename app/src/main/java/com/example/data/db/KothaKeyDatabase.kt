@@ -4,12 +4,34 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [DictionaryWord::class], version = 1, exportSchema = false)
+@Database(
+    entities = [DictionaryWord::class, ClipboardItem::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class KothaKeyDatabase : RoomDatabase() {
     abstract fun dictionaryDao(): DictionaryDao
+    abstract fun clipboardDao(): ClipboardDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `clipboard_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `isPinned` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: KothaKeyDatabase? = null
 
@@ -19,7 +41,7 @@ abstract class KothaKeyDatabase : RoomDatabase() {
                     context.applicationContext,
                     KothaKeyDatabase::class.java,
                     "kothakey_local.db"
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
         }
     }

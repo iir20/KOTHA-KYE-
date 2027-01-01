@@ -14,17 +14,22 @@ import com.example.asr.AudioCaptureController
 import com.example.asr.DictationUiState
 import com.example.asr.ModelImportResult
 import com.example.asr.TinyAsrModelInfo
+import com.example.data.AccentTheme
 import com.example.data.EnglishWordMode
 import com.example.data.KeyboardHeight
 import com.example.data.KeyboardLanguage
 import com.example.data.KothaKeyContainer
 import com.example.data.KothaKeySettings
+import com.example.data.LocalBackupManager
 import com.example.data.NumberFormatMode
+import com.example.data.OneHandedMode
 import com.example.data.ThemeMode
+import com.example.data.db.ClipboardItem
 import com.example.data.db.DictionaryWord
 import com.example.ime.KothaKeyImeService
 import com.example.text.BanglaTextProcessor
 import com.example.text.ProcessedUtterance
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SetupStatus(
     val isImeEnabled: Boolean = false,
@@ -49,6 +55,9 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     val dictionaryWords: StateFlow<List<DictionaryWord>> = container.dictionaryRepository.allWords
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val clipboardItems: StateFlow<List<ClipboardItem>> = container.clipboardRepository.items
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val modelInfo: StateFlow<TinyAsrModelInfo> = container.tinyAsrEngine.modelInfo
 
     val dictationState: StateFlow<DictationUiState> = audioController.state
@@ -62,6 +71,9 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     private val _importFeedback = MutableStateFlow<String?>(null)
     val importFeedback: StateFlow<String?> = _importFeedback.asStateFlow()
 
+    private val _backupFeedback = MutableStateFlow<String?>(null)
+    val backupFeedback: StateFlow<String?> = _backupFeedback.asStateFlow()
+
     private val _showClearConfirm = MutableStateFlow(false)
     val showClearConfirm: StateFlow<Boolean> = _showClearConfirm.asStateFlow()
 
@@ -71,6 +83,9 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
         }
         refreshEnvironmentStatus()
     }
+
+    fun getLastKeyCommitLatencyUs(): Long = container.lastKeyCommitLatencyUs
+    fun getLastSuggestionLatencyMs(): Long = container.lastSuggestionLatencyMs
 
     fun refreshEnvironmentStatus() {
         val ctx = getApplication<Application>()
@@ -123,7 +138,7 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startTestDictationHold() {
-        if (!dictationState.value.isRecording) {
+        if (!dictationState.value.isRecording && !dictationState.value.isLoadingModel) {
             audioController.startDictation { rawTranscript, _ ->
                 applyTestDictation(rawTranscript)
             }
@@ -134,6 +149,14 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
         if (dictationState.value.isRecording) {
             audioController.stopDictation()
         }
+    }
+
+    fun buildDiagnosticReport(): String {
+        val m = dictationState.value.lastMetrics.copy(
+            keyCommitLatencyUs = container.lastKeyCommitLatencyUs,
+            suggestionLatencyMs = container.lastSuggestionLatencyMs
+        )
+        return m.toDiagnosticReport(modelInfo.value, dictationState.value.lastError)
     }
 
     private fun applyTestDictation(rawTranscript: String) {
@@ -149,7 +172,7 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
         when (processed) {
             is ProcessedUtterance.CommitText -> {
                 _testInputText.update { it + processed.text }
-                viewModelScope.launch {
+                viewModelScope.launch(Dispatchers.IO) {
                     container.settingsRepository.setLastDictatedSentence(processed.text.trim())
                     processed.matchedDictionaryWords.forEach { container.dictionaryRepository.recordUsage(it) }
                 }
@@ -198,6 +221,71 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
         _importFeedback.value = null
     }
 
+    fun clearBackupFeedback() {
+        _backupFeedback.value = null
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pinned = container.clipboardRepository.getPinnedClips().map { it.text }
+                    val json = LocalBackupManager.encode(
+                        settings = settings.value,
+                        dictionary = dictionaryWords.value,
+                        pinnedClips = pinned
+                    )
+                    val ctx = getApplication<Application>()
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not open output file")
+                }
+            }
+            _backupFeedback.value = if (result.isSuccess) {
+                "লোকাল ব্যাকআপ সফলভাবে সংরক্ষণ হয়েছে।"
+            } else {
+                "ব্যাকআপ ব্যর্থ: ${result.exceptionOrNull()?.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ctx = getApplication<Application>()
+                    val raw = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: error("Could not read backup file")
+                    val decoded = LocalBackupManager.decode(raw).getOrThrow()
+                    container.settingsRepository.applySettings(decoded.settings)
+                    decoded.words.forEach { (word, shortcut, category) ->
+                        container.dictionaryRepository.addWord(word, shortcut, category)
+                    }
+                    container.clipboardRepository.restorePinnedClips(decoded.pinnedClips)
+                    Triple(decoded.words.size, decoded.pinnedClips.size, true)
+                }
+            }
+            _backupFeedback.value = if (result.isSuccess) {
+                val (wordCount, pinCount, _) = result.getOrThrow()
+                "রিস্টোর সম্পন্ন: $wordCount টি শব্দ ও $pinCount টি পিন করা ক্লিপ।"
+            } else {
+                "রিস্টোর ব্যর্থ: ${result.exceptionOrNull()?.message ?: "invalid JSON"}"
+            }
+        }
+    }
+
+    fun clearAllLocalData(onDone: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.clipboardRepository.clearAll()
+            container.dictionaryRepository.clearAll()
+            container.settingsRepository.clearPersonalHistory()
+            _testInputText.value = ""
+            _backupFeedback.value = "সব লোকাল ক্লিপ, অভিধান ও হিস্ট্রি মুছে ফেলা হয়েছে।"
+            withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
     fun unloadModel() {
         viewModelScope.launch {
             container.tinyAsrEngine.unloadModels()
@@ -206,19 +294,19 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
 
     // Dictionary CRUD
     fun addWord(word: String, shortcut: String, category: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             container.dictionaryRepository.addWord(word, shortcut, category)
         }
     }
 
     fun updateWord(existing: DictionaryWord, word: String, shortcut: String, category: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             container.dictionaryRepository.updateWord(existing, word, shortcut, category)
         }
     }
 
     fun deleteWord(id: Int) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             container.dictionaryRepository.deleteById(id)
         }
     }
@@ -226,14 +314,25 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     // Settings mutations
     fun setDefaultLanguage(v: KeyboardLanguage) = viewModelScope.launch { container.settingsRepository.setDefaultLanguage(v) }
     fun setThemeMode(v: ThemeMode) = viewModelScope.launch { container.settingsRepository.setThemeMode(v) }
+    fun setAccentTheme(v: AccentTheme) = viewModelScope.launch { container.settingsRepository.setAccentTheme(v) }
     fun setKeyboardHeight(v: KeyboardHeight) = viewModelScope.launch { container.settingsRepository.setKeyboardHeight(v) }
+    fun setOneHandedMode(v: OneHandedMode) = viewModelScope.launch { container.settingsRepository.setOneHandedMode(v) }
     fun setVibrationEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setVibrationEnabled(v) }
     fun setSoundEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setSoundEnabled(v) }
+    fun setShowNumberRow(v: Boolean) = viewModelScope.launch { container.settingsRepository.setShowNumberRow(v) }
+    fun setKeyPreviewEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setKeyPreviewEnabled(v) }
+    fun setShowSuggestions(v: Boolean) = viewModelScope.launch { container.settingsRepository.setShowSuggestions(v) }
+    fun setAutoCapitalizeEnglish(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAutoCapitalizeEnglish(v) }
+    fun setDoubleSpacePeriod(v: Boolean) = viewModelScope.launch { container.settingsRepository.setDoubleSpacePeriod(v) }
     fun setAutoSpace(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAutoSpaceAfterDictation(v) }
     fun setAutoPunctuation(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAutoPunctuation(v) }
+    fun setHighContrastMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setHighContrastMode(v) }
     fun setNumberFormat(v: NumberFormatMode) = viewModelScope.launch { container.settingsRepository.setNumberFormatMode(v) }
     fun setEnglishWordMode(v: EnglishWordMode) = viewModelScope.launch { container.settingsRepository.setEnglishWordMode(v) }
     fun setAccessibilityLargeMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAccessibilityLargeMode(v) }
+    fun setClipboardEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setClipboardEnabled(v) }
+    fun setClipboardMaxItems(v: Int) = viewModelScope.launch { container.settingsRepository.setClipboardMaxItems(v) }
+    fun setClipboardAutoClearHours(v: Int) = viewModelScope.launch { container.settingsRepository.setClipboardAutoClearHours(v) }
 
     override fun onCleared() {
         audioController.cancelDictation()

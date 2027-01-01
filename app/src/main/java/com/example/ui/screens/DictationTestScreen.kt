@@ -8,7 +8,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,8 +30,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
@@ -38,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -45,16 +50,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.asr.DictationUiState
 import com.example.asr.TinyAsrModelInfo
+import com.example.ui.theme.StatusReadyGreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -64,6 +80,8 @@ fun DictationTestScreen(
     modelInfo: TinyAsrModelInfo,
     showClearConfirm: Boolean,
     accessibilityLargeMode: Boolean,
+    keyCommitLatencyUs: Long,
+    suggestionLatencyMs: Long,
     onTextChange: (String) -> Unit,
     onClearText: () -> Unit,
     onDismissClearConfirm: () -> Unit,
@@ -72,8 +90,16 @@ fun DictationTestScreen(
     onMicHoldEnd: () -> Unit,
     onDismissError: () -> Unit,
     onRequestMicPermission: () -> Unit,
+    onCopyDiagnostics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var copiedNotice by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val viewConfig = LocalViewConfiguration.current
+    val latestTap by rememberUpdatedState(onMicTap)
+    val latestHoldStart by rememberUpdatedState(onMicHoldStart)
+    val latestHoldEnd by rememberUpdatedState(onMicHoldEnd)
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -90,14 +116,14 @@ fun DictationTestScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "ডিকটেশন ও কিবোর্ড পরীক্ষা",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "Tap here to test typing with KothaKey, or use the offline mic below.",
+                            text = "Live mic telemetry, TinyASR events & copyable diagnostics (NO raw audio).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -120,7 +146,7 @@ fun DictationTestScreen(
                     onValueChange = onTextChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(132.dp)
                         .testTag("test_dictation_input"),
                     placeholder = {
                         Text("এখানে বাংলা, Banglish বা English লিখে বা বলে পরীক্ষা করুন...")
@@ -161,7 +187,7 @@ fun DictationTestScreen(
             }
         }
 
-        // Large Mic + Live Waveform Card
+        // Large Mic + Live Audio Level & Waveform Card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
@@ -172,18 +198,27 @@ fun DictationTestScreen(
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val infinite = rememberInfiniteTransition(label = "test_mic_pulse")
-                    val pulse by infinite.animateFloat(
-                        initialValue = 1f,
-                        targetValue = if (dictationState.isRecording) 1.09f else 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(550, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "test_pulse"
-                    )
+                    val pulse = if (dictationState.isRecording) {
+                        val infinite = rememberInfiniteTransition(label = "test_mic_pulse")
+                        infinite.animateFloat(
+                            initialValue = 1f,
+                            targetValue = 1.09f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(550, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "test_pulse"
+                        ).value
+                    } else 1f
+
+                    val micColor = when {
+                        dictationState.isRecording -> MaterialTheme.colorScheme.secondary
+                        dictationState.showSuccessFlash -> StatusReadyGreen
+                        dictationState.isLoadingModel || dictationState.isProcessing -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
 
                     val micSize = if (accessibilityLargeMode) 112.dp else 92.dp
                     Surface(
@@ -191,36 +226,66 @@ fun DictationTestScreen(
                             .size(micSize)
                             .scale(pulse)
                             .testTag("test_mic_button")
-                            .pointerInput(dictationState.isRecording) {
-                                detectTapGestures(
-                                    onTap = { onMicTap() },
-                                    onLongPress = { onMicHoldStart() },
-                                    onPress = {
-                                        val released = tryAwaitRelease()
-                                        if (released && dictationState.isRecording) onMicHoldEnd()
+                            // Safe tap-vs-hold gesture (Unit key avoids cancelling on state change)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    var holdStarted = false
+                                    val holdJob = scope.launch {
+                                        delay(viewConfig.longPressTimeoutMillis)
+                                        holdStarted = true
+                                        latestHoldStart()
                                     }
-                                )
+                                    try {
+                                        do {
+                                            val event = awaitPointerEvent()
+                                        } while (event.changes.any { it.pressed })
+                                    } finally {
+                                        holdJob.cancel()
+                                    }
+                                    if (holdStarted) latestHoldEnd() else latestTap()
+                                }
                             },
                         shape = CircleShape,
-                        color = if (dictationState.isRecording) MaterialTheme.colorScheme.secondary
-                        else MaterialTheme.colorScheme.primary,
+                        color = micColor,
                         shadowElevation = 4.dp
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (dictationState.isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                                contentDescription = if (dictationState.isRecording) "বন্ধ করুন" else "রেকর্ড শুরু করুন",
-                                tint = if (dictationState.isRecording) MaterialTheme.colorScheme.onSecondary
-                                else MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(if (accessibilityLargeMode) 48.dp else 40.dp)
-                            )
+                            when {
+                                dictationState.isRecording -> Icon(
+                                    imageVector = Icons.Default.Stop,
+                                    contentDescription = "বন্ধ করুন",
+                                    tint = MaterialTheme.colorScheme.onSecondary,
+                                    modifier = Modifier.size(if (accessibilityLargeMode) 48.dp else 40.dp)
+                                )
+                                dictationState.isLoadingModel || dictationState.isProcessing -> Icon(
+                                    imageVector = Icons.Default.HourglassTop,
+                                    contentDescription = "প্রক্রিয়াকরণ হচ্ছে",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                dictationState.showSuccessFlash -> Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "সম্পন্ন",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "রেকর্ড শুরু করুন",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(if (accessibilityLargeMode) 48.dp else 40.dp)
+                                )
+                            }
                         }
                     }
 
                     Text(
                         text = when {
-                            dictationState.isRecording -> dictationState.partialText.ifBlank { "শুনছি..." }
+                            dictationState.isLoadingModel -> "TinyASR বাংলা মডেল লোড হচ্ছে..."
+                            dictationState.isRecording -> dictationState.partialText.ifBlank { "শুনছি... (কথা বলুন)" }
                             dictationState.isProcessing -> "প্রক্রিয়াকরণ হচ্ছে..."
+                            dictationState.showSuccessFlash -> "ভয়েস টেক্সট সফলভাবে যুক্ত হয়েছে"
                             else -> "বলতে ট্যাপ করুন বা চেপে ধরুন"
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -229,7 +294,7 @@ fun DictationTestScreen(
 
                     // Waveform visualizer
                     Row(
-                        modifier = Modifier.height(36.dp).fillMaxWidth(0.85f),
+                        modifier = Modifier.height(34.dp).fillMaxWidth(0.88f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                     ) {
@@ -247,12 +312,32 @@ fun DictationTestScreen(
                         }
                     }
 
-                    Text(
-                        text = String.format("Duration: %.1f s  ·  16 kHz Mono PCM  ·  Offline", dictationState.elapsedMs / 1000f),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    // Live Mic Level Bar (RMS/Peak/dBFS/VAD)
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { dictationState.level.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                            color = if (dictationState.currentVadScore >= 0.5f) StatusReadyGreen else MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = String.format("Source: %s · %.1fs", dictationState.audioSourceName, dictationState.elapsedMs / 1000f),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = String.format("%.1f dBFS · VAD %.2f", dictationState.currentDbfs, dictationState.currentVadScore),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
 
+                    // Error banner
                     if (dictationState.lastError != null) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -296,7 +381,7 @@ fun DictationTestScreen(
             }
         }
 
-        // Honest Telemetry Metrics Panel
+        // Honest Telemetry & Diagnostics Card
         item {
             val m = dictationState.lastMetrics
             Surface(
@@ -309,29 +394,107 @@ fun DictationTestScreen(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "পারফরম্যান্স মেট্রিক্স",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Text(
+                            text = "লাইভ টেলিমেট্রি ও ডায়াগনস্টিকস",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onCopyDiagnostics()
+                                copiedNotice = true
+                                scope.launch {
+                                    delay(2200L)
+                                    copiedNotice = false
+                                }
+                            },
+                            modifier = Modifier.testTag("copy_diagnostics_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (copiedNotice) Icons.Default.Check else Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (copiedNotice) "কপি হয়েছে" else "রিপোর্ট কপি")
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricTile("রেকর্ডিং সময়", "${m.recordingDurationMs} ms", Modifier.weight(1f))
                         MetricTile("রিকগনিশন সময়", "${m.recognitionTimeMs} ms", Modifier.weight(1f))
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MetricTile("মডেল লোড সময়", "${m.modelLoadTimeMs} ms", Modifier.weight(1f))
-                        MetricTile("মেমোরি (আনুমানিক)", String.format("%.1f MB", m.approxMemoryMb), Modifier.weight(1f))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("মডেল লোড", "${m.modelLoadTimeMs} ms", Modifier.weight(1f))
+                        MetricTile("মেমোরি (RAM)", String.format("%.1f MB", m.approxMemoryMb), Modifier.weight(1f))
                     }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            "Audio Source",
+                            m.audioSourceUsed + if (m.fellBackToMicSource) " (fallback)" else "",
+                            Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            "Samples / NonZero",
+                            "${m.totalSamplesRead} / ${m.nonZeroSamples}",
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            "RMS / Peak / dBFS",
+                            String.format("%.3f / %.3f / %.1f", m.maxRms, m.peakAmplitude, m.lastDbfs),
+                            Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            "VAD Speech Frames",
+                            "${m.speechFrames} / ${m.totalFrames}",
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            "TinyASR Events",
+                            "P:${m.partialEventCount} C:${m.commitEventCount} R:${m.replaceEventCount} E:${m.eouEventCount}",
+                            Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            "Typing Latency",
+                            "key ${keyCommitLatencyUs}µs · sug ${suggestionLatencyMs}ms",
+                            Modifier.weight(1f)
+                        )
+                    }
+
+                    if (m.lastRawEventSnippet.isNotBlank() || m.finishRawEventSnippet.isNotBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "Last push JSON: ${m.lastRawEventSnippet.ifBlank { "none" }}\n" +
+                                    "Finish JSON: ${m.finishRawEventSnippet.ifBlank { "none" }}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     MetricTile(
                         "সর্বশেষ ফলাফল (Final Transcript)",
                         m.finalTranscript.ifBlank { "এখনো কোনো বাস্তব ট্রান্সক্রিপ্ট নেই (${modelInfo.statusLabelBn})" },
                         Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "ডায়াগনস্টিক রিপোর্টে কোনো কাঁচা অডিও (raw audio) থাকে না।",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -349,7 +512,7 @@ fun DictationTestScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 val commands = listOf(
-                    "কমা → ," ,
+                    "কমা → ,",
                     "দাঁড়ি → ।",
                     "প্রশ্নবোধক চিহ্ন → ?",
                     "বিস্ময় চিহ্ন → !",
@@ -391,7 +554,7 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
@@ -400,7 +563,7 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
             Spacer(Modifier.height(2.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
         }

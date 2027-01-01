@@ -1,5 +1,7 @@
 package com.example.asr
 
+import android.os.Build
+
 enum class ModelState {
     READY_LOADED,
     BUNDLED_NOT_LOADED,
@@ -28,7 +30,8 @@ data class TinyAsrModelInfo(
     val nativeLibraryVersion: String? = null,
     val nativeError: String? = null,
     val supportsPartialStreaming: Boolean = false,
-    val isModelLoadedInMemory: Boolean = false
+    val isModelLoadedInMemory: Boolean = false,
+    val lastLoadTimeMs: Long = 0L
 ) {
     val sizeDisplayMb: String
         get() {
@@ -67,8 +70,8 @@ sealed class DictationError(val shortBn: String, val detailEn: String) {
     )
 
     data object NativeLibraryMissing : DictationError(
-        "বাংলা মডেল পাওয়া যায়নি",
-        "TinyASR native library (libtinyasr_jni.so) is not packaged in this APK build. Build with GitHub Actions (-PwithTinyAsrNative=true) to enable real offline recognition."
+        "TinyASR ইঞ্জিন নেই",
+        "TinyASR native library (libtinyasr_jni.so) is not packaged in this APK build."
     )
 
     data object ModelCorrupt : DictationError(
@@ -78,7 +81,12 @@ sealed class DictationError(val shortBn: String, val detailEn: String) {
 
     data object EmptySpeech : DictationError(
         "কোনো কথা শোনা যায়নি",
-        "No voice activity detected in the recording."
+        "No speech transcript returned and microphone energy was near silence."
+    )
+
+    data class NoTranscriptWithAudio(val peak: Float, val dbfs: Float) : DictationError(
+        "শব্দ শোনা গেছে, কিন্তু টেক্সট আসেনি",
+        String.format("Audio captured (peak=%.3f, %.1f dBFS) but TinyASR returned empty text. Copy diagnostics below.", peak, dbfs)
     )
 
     data class RecognitionFailed(val reason: String) : DictationError(
@@ -88,7 +96,7 @@ sealed class DictationError(val shortBn: String, val detailEn: String) {
 
     data object MicBusy : DictationError(
         "অন্য অ্যাপ মাইক্রোফোন ব্যবহার করছে",
-        "AudioRecord could not start because another app may be using the microphone."
+        "AudioRecord could not start with VOICE_RECOGNITION or MIC source."
     )
 
     data object LowMemory : DictationError(
@@ -108,8 +116,54 @@ data class DictationMetrics(
     val recognitionTimeMs: Long = 0L,
     val modelLoadTimeMs: Long = 0L,
     val approxMemoryMb: Float = 0f,
-    val usedPartialStreaming: Boolean = false
-)
+    val usedPartialStreaming: Boolean = false,
+    val audioSourceUsed: String = "—",
+    val fellBackToMicSource: Boolean = false,
+    val sampleRateHz: Int = 16_000,
+    val bufferSizeBytes: Int = 0,
+    val totalSamplesRead: Long = 0L,
+    val nonZeroSamples: Long = 0L,
+    val readErrorCount: Int = 0,
+    val lastReadErrorCode: Int = 0,
+    val maxRms: Float = 0f,
+    val peakAmplitude: Float = 0f,
+    val lastDbfs: Float = -96f,
+    val vadScore: Float = 0f,
+    val speechFrames: Int = 0,
+    val totalFrames: Int = 0,
+    val partialEventCount: Int = 0,
+    val commitEventCount: Int = 0,
+    val replaceEventCount: Int = 0,
+    val eouEventCount: Int = 0,
+    val lastRawEventSnippet: String = "",
+    val finishRawEventSnippet: String = "",
+    val keyCommitLatencyUs: Long = 0L,
+    val suggestionLatencyMs: Long = 0L
+) {
+    /**
+     * Generates a safe copyable diagnostic report with ZERO raw audio data.
+     */
+    fun toDiagnosticReport(modelInfo: TinyAsrModelInfo, lastError: DictationError?): String = buildString {
+        appendLine("KothaKey Voice Diagnostics (NO raw audio)")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+        appendLine("Model State: ${modelInfo.state} | Loaded: ${modelInfo.isModelLoadedInMemory}")
+        appendLine("Native Lib: ${modelInfo.nativeLibraryLoaded} | Version: ${modelInfo.nativeLibraryVersion ?: "none"}")
+        if (!modelInfo.nativeError.isNullOrBlank()) appendLine("Native Error: ${modelInfo.nativeError}")
+        appendLine("Model File: ${modelInfo.modelFilePath ?: "missing"} (${modelInfo.actualModelBytes} B)")
+        appendLine("VAD File: ${modelInfo.vadFilePath ?: "none"} (${modelInfo.actualVadBytes} B)")
+        appendLine("Audio Source: $audioSourceUsed (fallbackToMic=$fellBackToMicSource)")
+        appendLine("Format: ${sampleRateHz} Hz, MONO, PCM_16BIT, buffer=${bufferSizeBytes} B")
+        appendLine("Samples Read: $totalSamplesRead (nonZero=$nonZeroSamples, readErrors=$readErrorCount, lastErr=$lastReadErrorCode)")
+        appendLine(String.format("Signal: maxRMS=%.4f peak=%.4f lastDb=%.1f dBFS vadScore=%.2f", maxRms, peakAmplitude, lastDbfs, vadScore))
+        appendLine("VAD Frames: speech=$speechFrames / total=$totalFrames")
+        appendLine("Timings: duration=${recordingDurationMs}ms load=${modelLoadTimeMs}ms rec=${recognitionTimeMs}ms mem=${String.format("%.1f", approxMemoryMb)}MB")
+        appendLine("TinyASR Events: partial=$partialEventCount commit=$commitEventCount replace=$replaceEventCount eou=$eouEventCount")
+        if (lastRawEventSnippet.isNotBlank()) appendLine("Last Push JSON: $lastRawEventSnippet")
+        if (finishRawEventSnippet.isNotBlank()) appendLine("Finish JSON: $finishRawEventSnippet")
+        if (finalTranscript.isNotBlank()) appendLine("Transcript Len: ${finalTranscript.length} chars")
+        if (lastError != null) appendLine("Last Error: ${lastError::class.simpleName} - ${lastError.detailEn}")
+    }
+}
 
 sealed class ModelImportResult {
     data class Success(val fileName: String, val bytesCopied: Long) : ModelImportResult()

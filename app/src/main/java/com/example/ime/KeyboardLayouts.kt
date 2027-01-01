@@ -1,30 +1,96 @@
 package com.example.ime
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class KeySpec(
     val label: String,
     val output: String = label,
     val weight: Float = 1f,
-    val isSpecial: Boolean = false
+    val isSpecial: Boolean = false,
+    val alternates: List<String> = emptyList()
 )
 
+/**
+ * Precomputed immutable keyboard layouts so zero allocations occur during key press/draw.
+ */
 object KeyboardLayouts {
 
+    val banglaNumberRow: List<KeySpec> = listOf("১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০")
+        .map { KeySpec(it, it, isSpecial = true) }
+
+    val englishNumberRow: List<KeySpec> = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        .map { KeySpec(it, it, isSpecial = true) }
+
     val banglaPrimaryRows: List<List<KeySpec>> = listOf(
-        listOf("া", "ি", "ী", "ু", "ূ", "ে", "ৈ", "ো", "ৌ", "্").map { KeySpec(it, it, isSpecial = false) },
-        listOf("ক", "খ", "গ", "ঘ", "চ", "ছ", "জ", "ঝ", "ট", "ঠ").map { KeySpec(it) },
-        listOf("ড", "ঢ", "ণ", "ত", "থ", "দ", "ধ", "ন", "প", "ফ").map { KeySpec(it) },
-        listOf("ব", "ভ", "ম", "য", "র", "ল", "শ", "স", "হ", "।").map { KeySpec(it) }
+        listOf(
+            KeySpec("া", alternates = listOf("আ", "অ")),
+            KeySpec("ি", alternates = listOf("ই")),
+            KeySpec("ী", alternates = listOf("ঈ")),
+            KeySpec("ু", alternates = listOf("উ")),
+            KeySpec("ূ", alternates = listOf("ঊ")),
+            KeySpec("ে", alternates = listOf("এ")),
+            KeySpec("ৈ", alternates = listOf("ঐ")),
+            KeySpec("ো", alternates = listOf("ও")),
+            KeySpec("ৌ", alternates = listOf("ঔ")),
+            KeySpec("্", alternates = listOf("ঁ", "ং", "ঃ"))
+        ),
+        listOf(
+            KeySpec("ক", alternates = listOf("ক্ষ", "ক্ট", "ক্র")),
+            KeySpec("খ"),
+            KeySpec("গ", alternates = listOf("গ্র", "জ্ঞ")),
+            KeySpec("ঘ"),
+            KeySpec("চ", alternates = listOf("চ্ছ", "চ্চ")),
+            KeySpec("ছ"),
+            KeySpec("জ", alternates = listOf("জ্ঞ", "জ্জ")),
+            KeySpec("ঝ"),
+            KeySpec("ট", alternates = listOf("ট্ট")),
+            KeySpec("ঠ")
+        ),
+        listOf(
+            KeySpec("ড", alternates = listOf("ড়")),
+            KeySpec("ঢ", alternates = listOf("ঢ়")),
+            KeySpec("ণ"),
+            KeySpec("ত", alternates = listOf("ৎ", "ত্র", "ত্ত")),
+            KeySpec("থ"),
+            KeySpec("দ", alternates = listOf("দ্ধ", "দ্র")),
+            KeySpec("ধ"),
+            KeySpec("ন", alternates = listOf("ন্ত", "ন্ধ", "ন্ন")),
+            KeySpec("প", alternates = listOf("প্র")),
+            KeySpec("ফ")
+        ),
+        listOf(
+            KeySpec("ব", alternates = listOf("ব্র", "ব্ব")),
+            KeySpec("ভ"),
+            KeySpec("ম", alternates = listOf("ম্ব", "ম্ম")),
+            KeySpec("য", alternates = listOf("য়", "্য")),
+            KeySpec("র", alternates = listOf("্র", "র্")),
+            KeySpec("ল", alternates = listOf("ল্ল")),
+            KeySpec("শ", alternates = listOf("ষ", "শ্র")),
+            KeySpec("স", alternates = listOf("স্ত", "স্প", "স্ব"))
+        )
     )
 
     val banglaShiftedRows: List<List<KeySpec>> = listOf(
         listOf("অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও").map { KeySpec(it) },
         listOf("ঔ", "ঙ", "ঞ", "ষ", "ড়", "ঢ়", "য়", "ৎ", "ং", "ঃ").map { KeySpec(it) },
-        listOf("ঁ", "ৃ", "্", "্য", "্র", "্র", "ক্ষ", "জ্ঞ", "ত্র", "শ্র").map { KeySpec(it) },
-        listOf("০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯").map { KeySpec(it) }
+        listOf("ঁ", "ৃ", "্", "্য", "্র", "র্", "ক্ষ", "জ্ঞ", "ত্র", "শ্র").map { KeySpec(it) },
+        listOf("হ", "।", ",", "?", "!", "৳", "'", "\"").map { KeySpec(it) }
     )
 
     val englishLowerRows: List<List<KeySpec>> = listOf(
-        listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").map { KeySpec(it) },
+        listOf(
+            KeySpec("q", alternates = listOf("1")),
+            KeySpec("w", alternates = listOf("2")),
+            KeySpec("e", alternates = listOf("3")),
+            KeySpec("r", alternates = listOf("4")),
+            KeySpec("t", alternates = listOf("5")),
+            KeySpec("y", alternates = listOf("6")),
+            KeySpec("u", alternates = listOf("7")),
+            KeySpec("i", alternates = listOf("8")),
+            KeySpec("o", alternates = listOf("9")),
+            KeySpec("p", alternates = listOf("0"))
+        ),
         listOf("a", "s", "d", "f", "g", "h", "j", "k", "l").map { KeySpec(it) },
         listOf("z", "x", "c", "v", "b", "n", "m").map { KeySpec(it) }
     )
@@ -36,18 +102,27 @@ object KeyboardLayouts {
     )
 
     val banglishQuickRow: List<KeySpec> = listOf(
-        "া", "ে", "ো", "্", "।", "ঁ", "ং", "ৎ", ",", "?"
-    ).map { KeySpec(it, it, isSpecial = true) }
+        KeySpec("া", isSpecial = true),
+        KeySpec("ে", isSpecial = true),
+        KeySpec("ো", isSpecial = true),
+        KeySpec("্", isSpecial = true),
+        KeySpec("।", isSpecial = true, alternates = listOf(".", "?", "!")),
+        KeySpec("ঁ", isSpecial = true),
+        KeySpec("ং", isSpecial = true),
+        KeySpec("ৎ", isSpecial = true),
+        KeySpec(",", isSpecial = true),
+        KeySpec("?", isSpecial = true)
+    )
 
     val banglaSymbolsRows: List<List<KeySpec>> = listOf(
         listOf("১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০").map { KeySpec(it) },
         listOf("৳", "@", "#", "%", "&", "-", "+", "(", ")", "/").map { KeySpec(it) },
-        listOf("।", ",", "?", "!", "'", "\"", ":", ";", "=", "*").map { KeySpec(it) }
+        listOf("।", ",", "?", "!", "'", "\"", ":", ";", "=").map { KeySpec(it) }
     )
 
     val englishSymbolsRows: List<List<KeySpec>> = listOf(
         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map { KeySpec(it) },
         listOf("@", "#", "৳", "$", "%", "&", "-", "+", "(", ")").map { KeySpec(it) },
-        listOf(".", ",", "?", "!", "'", "\"", ":", ";", "/", "*").map { KeySpec(it) }
+        listOf(".", ",", "?", "!", "'", "\"", ":", ";", "/").map { KeySpec(it) }
     )
 }
