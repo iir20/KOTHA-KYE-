@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">KothaKey</string>
+    <string name="ime_label">KothaKey বাংলা</string>
+    <string name="ime_subtype_bn">বাংলা (Bangla Voice)</string>
+    <string name="ime_subtype_en">English</string>
+    <string name="ime_subtype_banglish">Banglish</string>
+    <string name="privacy_short">ভয়েস ফোনেই থাকে · সম্পূর্ণ অফলাইন</string>
+    <string name="mic_permission_rationale">ভয়েস টাইপিংয়ের জন্য মাইক্রোফোন অনুমতি প্রয়োজন। কোনো অডিও ইন্টারনেটে পাঠানো হয় না।</string>
+    <string name="error_mic_permission">মাইক্রোফোন অনুমতি নেই</string>
+    <string name="error_model_missing">বাংলা মডেল পাওয়া যায়নি</string>
+    <string name="error_model_corrupt">মডেল ফাইল নষ্ট</string>
+    <string name="error_empty_speech">কোনো কথা শোনা যায়নি</string>
+    <string name="error_recognition_failed">কথা বোঝা যায়নি, আবার চেষ্টা করুন</string>
+    <string name="error_mic_busy">অন্য অ্যাপ মাইক্রোফোন ব্যবহার করছে</string>
+    <string name="error_low_memory">ফোনে মেমোরি কম আছে</string>
+    <string name="error_password_disabled">পাসওয়ার্ড ঘরে ভয়েস বন্ধ</string>
+    <string name="status_listening">শুনছি...</string>
+</resources>

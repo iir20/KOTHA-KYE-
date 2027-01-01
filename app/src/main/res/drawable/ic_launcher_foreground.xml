@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Bold geometric microphone capsule centered inside 66dp safe zone -->
+    <path
+        android:fillColor="#FFFFF9F0"
+        android:pathData="M54,28 C47.37,28 42,33.37 42,40 L42,54 C42,60.63 47.37,66 54,66 C60.63,66 66,60.63 66,54 L66,40 C66,33.37 60.63,28 54,28 Z" />
+    <!-- Inner crimson voice slit representing live Bangla dictation -->
+    <path
+        android:fillColor="#FFD9383A"
+        android:pathData="M54,37 C52.34,37 51,38.34 51,40 L51,54 C51,55.66 52.34,57 54,57 C55.66,57 57,55.66 57,54 L57,40 C57,38.34 55.66,37 54,37 Z" />
+    <!-- Acoustic cradle U-arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFF9F0"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M34,52 C34,63.05 42.95,72 54,72 C65.05,72 74,63.05 74,52" />
+    <!-- Stem and keyboard base bar -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFF9F0"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,72 L54,79 M43,79 L65,79" />
+    <!-- Subtle key dots flanking the base -->
+    <path
+        android:fillColor="#FFFFB347"
+        android:pathData="M35,79 A2.5,2.5 0 1,0 35,79.01 Z M73,79 A2.5,2.5 0 1,0 73,79.01 Z" />
+    <!-- Side sound wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#99FFF9F0"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M28,42 C25.5,45.5 25.5,52.5 28,56 M80,42 C82.5,45.5 82.5,52.5 80,56" />
+</vector>

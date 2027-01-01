@@ -1,0 +1,6 @@
+{
+  "name": "KothaKey",
+  "description": "Offline Bangla, Banglish, and English voice keyboard powered by Telegram TinyASR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
