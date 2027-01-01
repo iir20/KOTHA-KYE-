@@ -95,7 +95,7 @@ No LLM is included. All post-processing is deterministic Kotlin rules:
 This compiles the complete app and IME shell cleanly, **without** `libtinyasr_jni.so` or `bn.tzf.gz`. Voice dictation honestly reports the missing native engine/model until built with `-PwithTinyAsrNative=true`.
 
 ### Full Offline Voice Build (with Official TinyASR Native + Bengali Model)
-Requires: JDK 17, Android NDK (`27.2.12479018`), CMake (`3.22.1`), Rust toolchain (`rustup` + `cargo`), and `curl`.
+Requires: JDK 21, Android NDK (`27.2.12479018`), CMake (`3.22.1`), Rust toolchain (`rustup` + `cargo`), and `curl`.
 
 ```bash
 export ANDROID_NDK_HOME=/path/to/Android/Sdk/ndk/27.2.12479018
@@ -108,7 +108,7 @@ chmod +x native/build_tinyasr_android.sh
 
 ## How GitHub Actions Builds the APK
 The workflow at `.github/workflows/build-debug-apk.yml`:
-1. Installs JDK 17, Android SDK/NDK/CMake, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`). Optional legacy 32-bit ARM (`armv7-linux-androideabi`) builds with `INCLUDE_ARMV7=1` and `-C target-feature=+neon`.
+1. Installs JDK 21, Android SDK/NDK/CMake, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`). Optional legacy 32-bit ARM (`armv7-linux-androideabi`) builds with `INCLUDE_ARMV7=1` and `-C target-feature=+neon`.
 2. Caches Cargo and Gradle dependencies.
 3. Runs `native/build_tinyasr_android.sh` to clone `dkaraush/tinyasr`, compile `libtinyasr.a` (`--features c-api`), and download `models/bn.tzf.gz` + `silero_vad.onnx`.
 4. **Fails clearly** if `tinyasr.h`, `libtinyasr.a`, or `bn.tzf.gz` is missing or truncated.
