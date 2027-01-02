@@ -24,9 +24,20 @@ if [ -z "${ANDROID_NDK_HOME:-}" ]; then
   exit 1
 fi
 
-if [ ! -d "${TINYASR_DIR}" ]; then
+if [ ! -f "${TINYASR_DIR}/Cargo.toml" ]; then
+  SAVED_TARGET=""
+  if [ -d "${TINYASR_DIR}/target" ]; then
+    SAVED_TARGET="$(mktemp -d "${ROOT_DIR}/native/.tinyasr-target-XXXXXX")"
+    echo "Preserving cached target/ artifacts while cloning tinyasr..."
+    mv "${TINYASR_DIR}/target" "${SAVED_TARGET}/target"
+  fi
+  rm -rf "${TINYASR_DIR}"
   echo "Cloning official dkaraush/tinyasr (${TINYASR_REF})..."
   git clone --depth 1 --branch "${TINYASR_REF}" https://github.com/dkaraush/tinyasr.git "${TINYASR_DIR}"
+  if [ -n "${SAVED_TARGET}" ] && [ -d "${SAVED_TARGET}/target" ]; then
+    mv "${SAVED_TARGET}/target" "${TINYASR_DIR}/target"
+    rmdir "${SAVED_TARGET}"
+  fi
 fi
 
 # Build ABI list cleanly
