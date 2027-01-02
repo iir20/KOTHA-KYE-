@@ -63,6 +63,7 @@ class SettingsRepository(private val context: Context) {
         val CLIPBOARD_AUTO_CLEAR_HOURS = intPreferencesKey("clipboard_auto_clear_hours")
         val LAST_DICTATED = stringPreferencesKey("last_dictated_sentence")
         val RECENT_EMOJIS = stringPreferencesKey("recent_emojis")
+        val PREFERRED_CONVERSIONS = stringPreferencesKey("preferred_banglish_conversions")
     }
 
     val settingsFlow: Flow<KothaKeySettings> = context.kothaKeyDataStore.data.map { prefs ->
@@ -159,6 +160,30 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLastDictatedSentence(value: String) = edit { it[Keys.LAST_DICTATED] = value.take(240) }
     suspend fun clearRecentEmojis() = edit { it.remove(Keys.RECENT_EMOJIS) }
 
+    val preferredConversionsFlow: Flow<Map<String, String>> = context.kothaKeyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.PREFERRED_CONVERSIONS].orEmpty()
+        if (raw.isEmpty()) emptyMap()
+        else raw.split('\u001F')
+            .mapNotNull { pair ->
+                val parts = pair.split('\u001E', limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) parts[0] to parts[1] else null
+            }.toMap()
+    }
+
+    suspend fun recordPreferredConversion(romanKey: String, chosenOutput: String, maxEntries: Int = 200) = edit { prefs ->
+        val key = romanKey.trim().lowercase()
+        val value = chosenOutput.trim()
+        if (key.isEmpty() || value.isEmpty()) return@edit
+        val existing = prefs[Keys.PREFERRED_CONVERSIONS].orEmpty()
+            .split('\u001F')
+            .mapNotNull { pair ->
+                val parts = pair.split('\u001E', limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank() && parts[0] != key) parts[0] to parts[1] else null
+            }
+        val updated = (listOf(key to value) + existing).take(maxEntries)
+        prefs[Keys.PREFERRED_CONVERSIONS] = updated.joinToString("\u001F") { "${it.first}\u001E${it.second}" }
+    }
+
     suspend fun recordRecentEmoji(emoji: String, maxCount: Int = 24) = edit { prefs ->
         val current = prefs[Keys.RECENT_EMOJIS]
             ?.split('\u001F')
@@ -204,6 +229,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun clearPersonalHistory() = edit { prefs ->
         prefs.remove(Keys.LAST_DICTATED)
         prefs.remove(Keys.RECENT_EMOJIS)
+        prefs.remove(Keys.PREFERRED_CONVERSIONS)
     }
 
     private suspend fun edit(block: (MutablePreferences) -> Unit) {

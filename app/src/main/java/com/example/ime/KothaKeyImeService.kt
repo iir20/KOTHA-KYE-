@@ -103,7 +103,7 @@ class KothaKeyImeService : InputMethodService(),
     private var activeLanguage by mutableStateOf(KeyboardLanguage.BANGLA)
     private var activeAppPackage: String? = null
     private val perAppLanguageMemory = mutableMapOf<String, KeyboardLanguage>()
-    private val userPreferredConversions = mutableMapOf<String, String>()
+    private val userPreferredConversions = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private var isShifted by mutableStateOf(false)
     private var isSymbolsMode by mutableStateOf(false)
@@ -168,6 +168,12 @@ class KothaKeyImeService : InputMethodService(),
         serviceScope.launch {
             container.clipboardRepository.items.collectLatest { items ->
                 cachedClipboardItems = items
+            }
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            container.settingsRepository.preferredConversionsFlow.collectLatest { saved ->
+                userPreferredConversions.clear()
+                userPreferredConversions.putAll(saved)
             }
         }
 
@@ -528,7 +534,11 @@ class KothaKeyImeService : InputMethodService(),
         if (cur.isNotEmpty()) {
             ic.deleteSurroundingText(cur.length, 0)
             if (!isPasswordField && activeLanguage != KeyboardLanguage.ENGLISH) {
-                userPreferredConversions[cur.lowercase()] = item.text
+                val romanKey = cur.lowercase()
+                userPreferredConversions[romanKey] = item.text
+                serviceScope.launch(Dispatchers.IO) {
+                    container.settingsRepository.recordPreferredConversion(romanKey, item.text)
+                }
             }
         }
         ic.commitText("${item.text} ", 1)
@@ -555,9 +565,13 @@ class KothaKeyImeService : InputMethodService(),
                 ic.commitText(undo.originalWord, 1)
                 lastCommittedChar = undo.originalWord.lastOrNull()
                 updateWordBuffer(undo.originalWord)
-                // Remember user rejected auto-conversion for this word during session
+                // Remember user rejected auto-conversion for this word locally
                 if (!isPasswordField) {
-                    userPreferredConversions[undo.originalWord.lowercase()] = undo.originalWord
+                    val romanKey = undo.originalWord.lowercase()
+                    userPreferredConversions[romanKey] = undo.originalWord
+                    serviceScope.launch(Dispatchers.IO) {
+                        container.settingsRepository.recordPreferredConversion(romanKey, undo.originalWord)
+                    }
                 }
                 pendingUndo = null
                 container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L

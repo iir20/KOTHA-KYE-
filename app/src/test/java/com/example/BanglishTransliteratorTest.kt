@@ -133,4 +133,50 @@ class BanglishTransliteratorTest {
         assertEquals("কী", bar.autoAcceptCandidate)
         assertEquals("কী", bar.items[1].text)
     }
+
+    @Test
+    fun allRequiredFluentBanglishPhrases_convertNaturally() {
+        assertEquals("বুঝলাম", BanglishTransliterator.transliterate("bujhlam"))
+        assertEquals("পারবো না", BanglishTransliterator.transliterate("parbona"))
+        assertEquals("বাসায়", BanglishTransliterator.transliterate("bashay"))
+        assertEquals("বাসায়", BanglishTransliterator.transliterate("basay"))
+        assertEquals("ভালো", BanglishTransliterator.transliterate("falo"))
+        assertEquals("যাবো", BanglishTransliterator.transliterate("zabo"))
+
+        assertEquals(
+            "আমি তুমি কেমন আছো",
+            BanglishTransliterator.transliterateMixedSentence("ami tumi kemon acho")
+        )
+        assertEquals(
+            "পারবো না",
+            BanglishTransliterator.transliterateMixedSentence("parbo na")
+        )
+        assertEquals(
+            "এখন যাবো",
+            BanglishTransliterator.transliterateMixedSentence("ekhon jabo")
+        )
+        assertEquals(
+            "বাসায় আছি",
+            BanglishTransliterator.transliterateMixedSentence("bashay achi")
+        )
+        assertEquals(
+            "অফিসে মিটিং আছে",
+            BanglishTransliterator.transliterateMixedSentence("office e meeting ache")
+        )
+    }
+
+    @Test
+    fun contextualNextWordBigrams_coverEverydayFollowUps() {
+        val afterKemon = BanglishTransliterator.buildSuggestionBar("", "কেমন", SuggestionLanguageMode.BANGLISH, emptyList())
+        assertEquals("আছো", afterKemon.items.first().text)
+
+        val afterParbo = BanglishTransliterator.buildSuggestionBar("", "পারবো", SuggestionLanguageMode.BANGLISH, emptyList())
+        assertEquals("না", afterParbo.items.first().text)
+
+        val afterEkhon = BanglishTransliterator.buildSuggestionBar("", "এখন", SuggestionLanguageMode.BANGLISH, emptyList())
+        assertEquals("যাবো", afterEkhon.items.first().text)
+
+        val afterBashay = BanglishTransliterator.buildSuggestionBar("", "বাসায়", SuggestionLanguageMode.BANGLISH, emptyList())
+        assertEquals("আছি", afterBashay.items.first().text)
+    }
 }

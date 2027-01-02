@@ -109,11 +109,13 @@ object BanglishTransliterator {
         "ashi" to listOf("আসি"),
         "valo" to listOf("ভালো", "ভাল"),
         "bhalo" to listOf("ভালো", "ভাল"),
+        "falo" to listOf("ভালো"),
         "bhalobashi" to listOf("ভালোবাসি"),
         "valobashi" to listOf("ভালোবাসি"),
         "bhalobasha" to listOf("ভালোবাসা"),
         "valobasha" to listOf("ভালোবাসা"),
         "khub" to listOf("খুব"),
+        "khoob" to listOf("খুব"),
         "onek" to listOf("অনেক"),
         "dhonnobad" to listOf("ধন্যবাদ"),
         "dhonyobad" to listOf("ধন্যবাদ"),
@@ -148,7 +150,9 @@ object BanglishTransliterator {
         "jacchi" to listOf("যাচ্ছি"),
         "jachhi" to listOf("যাচ্ছি"),
         "jachi" to listOf("যাচ্ছি"),
+        "zacchi" to listOf("যাচ্ছি"),
         "jabo" to listOf("যাবো", "যাব"),
+        "zabo" to listOf("যাবো", "যাব"),
         "jao" to listOf("যাও"),
         "jay" to listOf("যায়"),
         "jai" to listOf("যাই"),
@@ -200,11 +204,14 @@ object BanglishTransliterator {
         "dekhechi" to listOf("দেখেছি"),
         "parchi" to listOf("পারছি"),
         "parbo" to listOf("পারবো"),
+        "parbona" to listOf("পারবো না"),
         "paro" to listOf("পারো"),
         "pari" to listOf("পারি"),
         "pare" to listOf("পারে"),
         "bujhi" to listOf("বুঝি"),
         "bujhchi" to listOf("বুঝছি"),
+        "bujhlam" to listOf("বুঝলাম"),
+        "bujlam" to listOf("বুঝলাম"),
         "bujhte" to listOf("বুঝতে"),
         "bujhechi" to listOf("বুঝেছি"),
         "jani" to listOf("জানি"),
@@ -240,6 +247,7 @@ object BanglishTransliterator {
 
         // Time, questions, connectors, particles
         "ekhon" to listOf("এখন"),
+        "ekhoni" to listOf("এখনই"),
         "ekhono" to listOf("এখনো"),
         "aj" to listOf("আজ"),
         "ajke" to listOf("আজকে"),
@@ -317,6 +325,14 @@ object BanglishTransliterator {
         "pani" to listOf("পানি"),
         "cha" to listOf("চা"),
         "bari" to listOf("বাড়ি"),
+        "basha" to listOf("বাসা"),
+        "basa" to listOf("বাসা"),
+        "bashay" to listOf("বাসায়"),
+        "basay" to listOf("বাসায়"),
+        "bashai" to listOf("বাসায়"),
+        "ofise" to listOf("অফিসে"),
+        "offise" to listOf("অফিসে"),
+        "e" to listOf("এ"),
         "ghor" to listOf("ঘর"),
         "bazar" to listOf("বাজার"),
         "rasta" to listOf("রাস্তা"),
@@ -376,7 +392,7 @@ object BanglishTransliterator {
 
     // Simple deterministic next-word bigram predictions for Bangla
     val banglaBigrams: Map<String, List<String>> = mapOf(
-        "আমি" to listOf("ভালো", "যাচ্ছি", "এখন", "করছি", "তোমাকে"),
+        "আমি" to listOf("ভালো", "বাসায়", "যাচ্ছি", "এখন", "করছি"),
         "তুমি" to listOf("কেমন", "কোথায়", "কি", "কখন", "ভালো"),
         "আপনি" to listOf("কেমন", "কোথায়", "কি", "কখন", "বলুন"),
         "কেমন" to listOf("আছো", "আছেন", "লাগছে", "হয়েছে"),
@@ -387,7 +403,12 @@ object BanglishTransliterator {
         "শুভ" to listOf("সকাল", "রাত", "সন্ধ্যা", "দিন", "জন্মদিন"),
         "আজকে" to listOf("আমি", "খুব", "বৃষ্টি", "অনেক", "কাজ"),
         "কালকে" to listOf("আমি", "সকালে", "যাবো", "দেখা", "অফিস"),
-        "এখন" to listOf("আমি", "কোথায়", "কি", "কাজ", "ব্যস্ত"),
+        "এখন" to listOf("যাবো", "আমি", "কোথায়", "কি", "ব্যস্ত"),
+        "পারবো" to listOf("না", "ইনশাআল্লাহ", "আমি", "করতে"),
+        "বাসায়" to listOf("আছি", "যাবো", "গিয়েছি", "থাকবো"),
+        "অফিসে" to listOf("মিটিং", "আছি", "যাবো", "কাজ"),
+        "মিটিং" to listOf("আছে", "শেষ", "হচ্ছে", "শুরু"),
+        "বুঝলাম" to listOf("ভাই", "ঠিক", "ধন্যবাদ", "এখন"),
         "তোমার" to listOf("নাম", "সাথে", "কথা", "বাসা", "জন্য"),
         "আমার" to listOf("সাথে", "মন", "কাজ", "নাম", "বন্ধু"),
         "ধন্যবাদ" to listOf("ভাই", "আপু", "বন্ধু", "তোমাকে", "আপনাকে")
@@ -783,14 +804,33 @@ object BanglishTransliterator {
 
     /** Convert a whole mixed Banglish sentence (e.g. "ami kal office jabo") while preserving intentional English. */
     fun transliterateMixedSentence(sentence: String): String {
-        return sentence.split(Regex("(\\s+)")).joinToString(" ") { token ->
+        val rawTokens = sentence.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val result = mutableListOf<String>()
+        var i = 0
+        while (i < rawTokens.size) {
+            val token = rawTokens[i]
             val lower = token.lowercase()
-            when {
-                token.isBlank() || shouldPreserveRaw(token) || lower in intentionalEnglishWords -> token
+            // Natural locative suffix: "office e" -> "অফিসে", "basha e" -> "বাসায়"
+            if (i + 1 < rawTokens.size && rawTokens[i + 1].equals("e", ignoreCase = true)) {
+                when (lower) {
+                    "office" -> { result.add("অফিসে"); i += 2; continue }
+                    "class" -> { result.add("ক্লাসে"); i += 2; continue }
+                    "basha", "basa" -> { result.add("বাসায়"); i += 2; continue }
+                    "bazar" -> { result.add("বাজারে"); i += 2; continue }
+                    "ghor" -> { result.add("ঘরে"); i += 2; continue }
+                }
+            }
+            val mapped = when {
+                shouldPreserveRaw(token) -> token
+                lower == "meeting" && i > 0 && (result.lastOrNull() == "অফিসে" || rawTokens.any { it.equals("ache", true) }) -> "মিটিং"
+                lower in intentionalEnglishWords -> token
                 lexicon.containsKey(lower) -> lexicon[lower]!!.first()
                 else -> transliterate(token)
             }
-        }.trim()
+            result.add(mapped)
+            i++
+        }
+        return result.joinToString(" ").trim()
     }
 }
 

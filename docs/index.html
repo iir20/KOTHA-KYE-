@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KothaKey — কথা বলো, লেখা হোক</title>
+  <meta name="description" content="KothaKey: 100% offline Bangla voice keyboard powered by Telegram TinyASR + fluent Banglish & English typing. Zero INTERNET permission, zero cloud." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-row">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true">ক</span>
+        <span>KothaKey</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#offline-proof">অফলাইন প্রমাণ</a>
+        <a href="#banglish-demo">Banglish ডেমো</a>
+        <a href="#features">ফিচার</a>
+        <a href="#privacy">গোপনীয়তা</a>
+        <a href="#download">ডাউনলোড</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section with vertical phone-style Brand Video Player -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="pill">১০০% অফলাইন · কোনো INTERNET অনুমতি নেই</span>
+          <h1>KothaKey — <span class="accent">কথা বলো, লেখা হোক</span></h1>
+          <p class="lead">
+            অ্যান্ড্রয়েডের জন্য সম্পূর্ণ অফলাইন বাংলা ভয়েস কিবোর্ড (Telegram TinyASR + Silero VAD)
+            এবং দ্রুত, সাবলীল Banglish ও English টাইপিং। আপনার কণ্ঠস্বর ও লেখা সবসময় আপনার ফোনেই থাকে।
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="https://github.com/iir20/KOTHA-KYE-/releases" target="_blank" rel="noopener noreferrer">
+              APK ডাউনলোড (GitHub Releases)
+            </a>
+            <a class="btn btn-secondary" href="#banglish-demo">
+              Banglish লাইভ ডেমো
+            </a>
+          </div>
+          <p class="hero-note">
+            বর্তমানে GitHub Releases থেকে সরাসরি ডাউনলোডযোগ্য — Google Play Store-এ এখনো প্রকাশিত হয়নি।
+          </p>
+        </div>
+
+        <!-- Vertical 9:16 Phone-Style Brand Film Player -->
+        <div class="phone-frame-wrap" aria-label="KothaKey brand video player">
+          <div class="phone-frame">
+            <div class="phone-notch" aria-hidden="true"></div>
+            <video
+              id="brandVideo"
+              class="phone-video"
+              controls
+              playsinline
+              preload="metadata"
+              poster="assets/kothakey-video-poster.jpg"
+            >
+              <source src="assets/kothakey-brand-video.mp4" type="video/mp4" />
+            </video>
+            <!-- Shown honestly until assets/kothakey-brand-video.mp4 is uploaded -->
+            <div id="videoFallback" class="video-placeholder" hidden>
+              <div class="vp-badge">9:16 Brand Film Slot</div>
+              <h3>KothaKey বাংলা ব্র্যান্ড ভিডিও</h3>
+              <p>এখানে AI ব্র্যান্ড মার্কেটিং ভিডিওটি (<code>docs/assets/kothakey-brand-video.mp4</code>) যুক্ত করলে সাথে সাথে চালু হবে। কোনো স্লাইডশো দিয়ে প্রতিস্থাপন করা হয়নি।</p>
+              <ul class="vp-scenes">
+                <li>১. বাংলা ভয়েস → সাথে সাথে বাংলা লেখা</li>
+                <li>২. Airplane Mode ON / Internet OFF প্রমাণ</li>
+                <li>৩. অফলাইনে নির্ভুল ডিকটেশন চালু</li>
+                <li>৪. কোনো ক্লাউড নয় — সম্পূর্ণ গোপনীয়তা</li>
+                <li>৫. Banglish → Bangla দ্রুত রূপান্তর</li>
+                <li>৬. ইমোজি, ক্লিপবোর্ড ও চিহ্নসমূহ</li>
+                <li>৭. চূড়ান্ত KothaKey লোগো রিভিল</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Offline / Airplane Mode Proof -->
+    <section id="offline-proof" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>এরোপ্লেন মোডেও সম্পূর্ণ সচল</h2>
+          <p>কোনো ইন্টারনেট বা ক্লাউড API নেই — অ্যাপের merged manifest-এ <code>INTERNET</code> অনুমতিই রাখা হয়নি।</p>
+        </div>
+        <div class="proof-grid">
+          <article class="card">
+            <h3>On-Device TinyASR</h3>
+            <p>Telegram TinyASR-এর Bengali মডেল (<code>bn.tzf.gz</code>) ও Silero VAD (<code>silero_vad.onnx</code>) সরাসরি আপনার ফোনের RAM-এ চলে।</p>
+          </article>
+          <article class="card">
+            <h3>স্বাভাবিক দূরত্ব (২৫–৪৫ সেমি)</h3>
+            <p>SNR-ভিত্তিক SpeechGate এবং Adaptive Gain/AGC নীরবতা না বাড়িয়েই মৃদু ও পরিষ্কার কণ্ঠকে স্পষ্ট করে তোলে।</p>
+          </article>
+          <article class="card">
+            <h3>নীরবতায় ০ শব্দ</h3>
+            <p>ফ্যান, শ্বাস-প্রশ্বাস বা ট্যাপ শব্দে ভুয়া “তাই”/“তুমি” লেখা আটকানোর জন্য বহুস্তরীয় ভয়েস ফিল্টার রয়েছে।</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Fluent Banglish Live Demo -->
+    <section id="banglish-demo" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Banglish লাইভ ডেমো</h2>
+          <p>নিচে লিখে দেখুন — KothaKey-এর অফলাইন ইঞ্জিন কীভাবে স্বাভাবিক Banglish-কে বাংলায় রূপান্তর করে এবং ইংরেজি/লিংক/ইমেইল অক্ষত রাখে।</p>
+        </div>
+        <div class="demo-box">
+          <label for="banglishInput" class="demo-label">Banglish লিখুন বা উদাহরণ বাছাই করুন:</label>
+          <textarea id="banglishInput" rows="3" placeholder="যেমন: ami tumi kemon acho...">ami tumi kemon acho</textarea>
+          <div class="demo-chips">
+            <button type="button" class="chip" data-sample="ami tumi kemon acho">ami tumi kemon acho</button>
+            <button type="button" class="chip" data-sample="valo achi, dhonnobad">valo achi, dhonnobad</button>
+            <button type="button" class="chip" data-sample="ami ekhon bashay achi, bujhlam">bashay achi, bujhlam</button>
+            <button type="button" class="chip" data-sample="parbo na, office e meeting ache">office e meeting ache</button>
+            <button type="button" class="chip" data-sample="ami kal WhatsApp e link pathabo https://example.com">mixed English + URL</button>
+          </div>
+          <div class="demo-output-wrap">
+            <span class="demo-label">বাংলা আউটপুট:</span>
+            <div id="banglaOutput" class="demo-output" aria-live="polite">আমি তুমি কেমন আছো</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Grid -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>দৈনন্দিন ব্যবহারের জন্য তৈরি</h2>
+          <p>দ্রুত টাইপিং, পরিষ্কার Gboard-ধাঁচের লেআউট ও বাংলাদেশি ব্যবহারকারীদের প্রয়োজনীয় টুলস।</p>
+        </div>
+        <div class="feature-grid">
+          <article class="card"><h3>সাবলীল Banglish ও বাংলা</h3><p>স্বরবর্ণ (অ–ঔ), ব্যঞ্জনবর্ণ (ক–হ, ড়/ঢ়/য়), কার-চিহ্ন ও যুক্তাক্ষরসহ (ক্ষ, জ্ঞ, ঞ্চ, ঞ্জ, স্ত্র, শ্র, হ্ম…) সম্পূর্ণ সমর্থন।</p></article>
+          <article class="card"><h3>গ্লোব ও লেআউট ফিক্স</h3><p>আলাদা গ্লোব বাটনে শর্ট-প্রেসে দ্রুত ভাষা পরিবর্তন (TinyASR রিলোড ছাড়াই), লং-প্রেসে Android কিবোর্ড পিকার।</p></article>
+          <article class="card"><h3>স্ক্রিনশট/ছবি ক্লিপবোর্ড</h3><p>কপি করা স্ক্রিনশট ও ছবি অ্যাপ-প্রাইভেট স্টোরেজে থাম্বনেইলসহ থাকে; সমর্থিত অ্যাপে সরাসরি পেস্ট ও অন্য অ্যাপে শেয়ার ফলব্যাক।</p></article>
+          <article class="card"><h3>২৭০+ ইমোজি ও ২-পৃষ্ঠার চিহ্ন</h3><p>বাংলা ও ইংরেজি সার্চ, রিসেন্ট ক্লিয়ার, টোফু ফিল্টার, এবং ৳ $ € £ ¥ ₹, গণিত, তীর ও ব্র্যাকেট চিহ্ন।</p></article>
+          <article class="card"><h3>অফলাইন স্মার্ট টুলস</h3><p>দোকানদারের হিসাব ফরম্যাটার, স্টুডেন্ট নোট, ৳ ফরম্যাটিং, বাংলা→Banglish ও টোন রি-রাইট প্রিভিউ (কোনো ক্লাউড AI নেই)।</p></article>
+          <article class="card"><h3>পছন্দ মনে রাখে (লোকাল)</h3><p>আপনার পছন্দের Banglish বানান ও ব্যক্তিগত অভিধান (যেমন: রাতুল, জামগড়া, আশুলিয়া, সাভার) শুধু ফোনেই সেভ হয়।</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy Section -->
+    <section id="privacy" class="section section-alt">
+      <div class="container privacy-grid">
+        <div>
+          <h2>গোপনীয়তা প্রথম</h2>
+          <p>আপনার কণ্ঠস্বর, পাসওয়ার্ড বা লেখা কোথাও পাঠানো হয় না।</p>
+        </div>
+        <ul class="privacy-list">
+          <li><strong>Zero INTERNET permission:</strong> নেটওয়ার্ক এক্সেস APK-তেই নিষিদ্ধ (প্রতিটি CI বিল্ডে স্বয়ংক্রিয়ভাবে যাচাইকৃত)।</li>
+          <li><strong>কোনো কাঁচা অডিও সেভ হয় না:</strong> ভয়েস মেমোরিতে প্রসেস হয়ে সাথে সাথেই মুছে যায়।</li>
+          <li><strong>OTP/পিন/কার্ড ফিল্টার:</strong> সংবেদনশীল OTP, পাসওয়ার্ড বা কার্ড নম্বর ক্লিপবোর্ড হিস্ট্রিতে সেভ করা হয় না।</li>
+          <li><strong>পাসওয়ার্ড ফিল্ড সুরক্ষিত:</strong> পাসওয়ার্ড বক্সে সাজেশন, লার্নিং, ক্লিপবোর্ড ও ভয়েস বন্ধ থাকে।</li>
+          <li><strong>কোনো ব্রড স্টোরেজ অনুমতি নেই:</strong> <code>READ_MEDIA_IMAGES</code> বা <code>READ_EXTERNAL_STORAGE</code> চাওয়া হয় না।</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- APK Download Section -->
+    <section id="download" class="section">
+      <div class="container download-card">
+        <div>
+          <h2>APK ডাউনলোড ও ইনস্টল</h2>
+          <p>GitHub Releases থেকে সর্বশেষ APK এবং SHA-256 চেকসাম ডাউনলোড করুন। প্রতিটি ট্যাগ রিলিজ স্বয়ংক্রিয়ভাবে GitHub Actions দিয়ে তৈরি ও যাচাই করা হয়।</p>
+          <ol class="install-steps">
+            <li>GitHub Releases থেকে সর্বশেষ <code>KothaKey-vX.Y.Z.apk</code> ডাউনলোড করুন।</li>
+            <li>ফোনে APK খুলে ইনস্টল করুন (সংশ্লিষ্ট ফাইল/ব্রাউজার অ্যাপ থেকে অনুমতি দিন)।</li>
+            <li><strong>KothaKey</strong> ওপেন করে কিবোর্ড Enable ও Select করুন, Microphone অনুমতি দিন এবং চাইলে ২-ধাপের ভয়েস ক্যালিব্রেশন চালান।</li>
+          </ol>
+        </div>
+        <div class="download-cta">
+          <a class="btn btn-primary btn-lg" href="https://github.com/iir20/KOTHA-KYE-/releases" target="_blank" rel="noopener noreferrer">
+            GitHub Releases খুলুন
+          </a>
+          <p class="small-muted">সোর্স কোড ও ইস্যু ট্র্যাকার: <a href="https://github.com/iir20/KOTHA-KYE-" target="_blank" rel="noopener noreferrer">github.com/iir20/KOTHA-KYE-</a></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>সাধারণ প্রশ্ন (FAQ)</h2>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>সত্যিই কি ইন্টারনেট ছাড়া বাংলা ভয়েস টাইপিং কাজ করে?</summary>
+            <p>হ্যাঁ। অ্যাপের merged manifest-এ <code>INTERNET</code> অনুমতিই নেই। Telegram TinyASR-এর Bengali মডেল ফোনের ভেতরেই চলে।</p>
+          </details>
+          <details>
+            <summary>স্বাভাবিক দূরত্বে (২৫–৪৫ সেমি) ভালো শুনতে কী করবো?</summary>
+            <p>Settings-এ Sensitivity <strong>Normal</strong> রাখুন এবং ১ বার ২-ধাপের ভয়েস ক্যালিব্রেশন (নীরবতা + “আমি বাংলায় কথা বলছি”) সম্পন্ন করুন। ফ্যান চললে <strong>Fan/wind</strong> নয়েজ মোড চালু করুন।</p>
+          </details>
+          <details>
+            <summary>Banglish অটো-রূপান্তর ভুল হলে কীভাবে ঠিক করবো?</summary>
+            <p>স্পেস দেওয়ার পর সাথে সাথেই Backspace চাপলে মূল Banglish শব্দ ফিরে আসবে এবং কিবোর্ড আপনার পছন্দটি লোকালভাবে মনে রাখবে।</p>
+          </details>
+          <details>
+            <summary>KothaKey কি Google Play Store-এ আছে?</summary>
+            <p>এখনো নেই। বর্তমানে APK শুধুমাত্র GitHub Releases থেকে সরবরাহ করা হচ্ছে।</p>
+          </details>
+          <details>
+            <summary>স্ক্রিনশট কীভাবে ক্লিপবোর্ডে আসবে?</summary>
+            <p>স্ক্রিনশট বা ছবি কপি করলে (Gallery, Files, Browser বা notification থেকে Copy) KothaKey ক্লিপবোর্ড প্যানেলে থাম্বনেইলসহ দেখাবে। গোপনীয়তার জন্য ব্যাকগ্রাউন্ডে পুরো ফটো গ্যালারি স্ক্যান করা হয় না।</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <span>© KothaKey — অফলাইন বাংলা ভয়েস কিবোর্ড</span>
+      <span>Built with Telegram TinyASR &amp; Silero VAD · Zero Cloud</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

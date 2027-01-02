@@ -1,0 +1,201 @@
+name: Release APK (GitHub Releases)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      NDK_VERSION: "27.2.12479018"
+      CMAKE_VERSION: "3.22.1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=KothaKey-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "sha_name=KothaKey-${TAG}.apk.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK, NDK, and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }} cmake;${{ env.CMAKE_VERSION }}"
+
+      - name: Export ANDROID_NDK_HOME
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/tinyasr/target/
+          key: ${{ runner.os }}-cargo-tinyasr-${{ hashFiles('native/build_tinyasr_android.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-tinyasr-
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build official TinyASR native library & fetch Bengali model pack
+        run: |
+          chmod +x native/build_tinyasr_android.sh
+          ./native/build_tinyasr_android.sh
+
+      - name: Verify TinyASR native artifacts and Bengali model pack
+        run: |
+          set -euo pipefail
+          test -f native/tinyasr/include/tinyasr.h || (echo "FAIL: Missing tinyasr.h" && exit 1)
+          test -f app/src/main/jniLibs/arm64-v8a/libtinyasr.a || (echo "FAIL: Missing arm64-v8a libtinyasr.a" && exit 1)
+          test -f app/src/main/jniLibs/x86_64/libtinyasr.a || (echo "FAIL: Missing x86_64 libtinyasr.a" && exit 1)
+          test -f app/src/main/assets/models/bn.tzf.gz || (echo "FAIL: Missing bn.tzf.gz" && exit 1)
+          test -f app/src/main/assets/models/silero_vad.onnx || (echo "FAIL: Missing silero_vad.onnx" && exit 1)
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Ensure debug.keystore exists for fallback debug signing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build APK (Release keystore via GitHub Secrets if configured, else clearly labeled Debug APK)
+        id: build
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          if [ -n "${RELEASE_KEYSTORE_BASE64:-}" ] && [ -n "${RELEASE_KEYSTORE_PASSWORD:-}" ] && [ -n "${RELEASE_KEY_ALIAS:-}" ] && [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then
+            echo "Release signing secrets detected — building signed Release APK..."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > app/release-upload.keystore
+            ./gradlew :app:assembleRelease -PwithTinyAsrNative=true \
+              -Pandroid.injected.signing.store.file="$(pwd)/app/release-upload.keystore" \
+              -Pandroid.injected.signing.store.password="$RELEASE_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$RELEASE_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$RELEASE_KEY_PASSWORD"
+            rm -f app/release-upload.keystore
+            cp app/build/outputs/apk/release/app-release.apk "release-out/${{ steps.meta.outputs.apk_name }}"
+            echo "signing_label=Signed Release APK (GitHub Secrets keystore)" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release keystore secrets configured — building Debug-signed APK (clearly labeled)..."
+            ./gradlew :app:assembleDebug -PwithTinyAsrNative=true
+            cp app/build/outputs/apk/debug/app-debug.apk "release-out/${{ steps.meta.outputs.apk_name }}"
+            echo "signing_label=Debug-signed APK (configure RELEASE_KEYSTORE_* secrets for Play/production signing)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify APK does NOT request INTERNET or broad media permissions
+        run: |
+          set -euo pipefail
+          APK="release-out/${{ steps.meta.outputs.apk_name }}"
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n1)
+          PERMS=$("$AAPT2" dump permissions "$APK")
+          echo "$PERMS"
+          if echo "$PERMS" | grep -qE "android.permission.(INTERNET|READ_MEDIA_IMAGES|READ_EXTERNAL_STORAGE)"; then
+            echo "FAIL: APK unexpectedly requests prohibited network or broad storage permission!"
+            exit 1
+          fi
+          echo "Verified: No INTERNET or broad storage permissions."
+
+      - name: Generate SHA-256 checksum
+        run: |
+          cd release-out
+          sha256sum "${{ steps.meta.outputs.apk_name }}" > "${{ steps.meta.outputs.sha_name }}"
+          cat "${{ steps.meta.outputs.sha_name }}"
+
+      - name: Generate release notes
+        run: |
+          cat <<EOF > release-out/RELEASE_NOTES.md
+          ## KothaKey ${{ steps.meta.outputs.tag }} — কথা বলো, লেখা হোক
+
+          **Build / Signing:** ${{ steps.build.outputs.signing_label }}
+
+          ### What's New
+          - **Offline Bangla voice typing at normal distance (25–45 cm):** SNR-aware SpeechGate, Adaptive Gain/AGC with soft-knee limiter (never amplifies silence), 2-step Settings calibration, Sensitivity (`Low`/`Normal`/`High`) and Noise Mode (`Quiet room`, `Fan/wind`, `Street/market`, `Bus/vehicle`).
+          - **Fluent Banglish typing:** Expanded everyday lexicon (`ami`, `tumi`, `kemon acho`, `valo`/`bhalo`, `dhonnobad`, `jacchi`, `hocche`, `bujhlam`, `parbo na`, `ekhon jabo`, `bashay achi`, `office e meeting ache`), spelling variants, contextual Bangla next-word bigrams, and **persisted local preference learning**.
+          - **Clean Gboard-like layout & Globe fix:** Dedicated non-overlapping Globe key (debounced short press cycles internally without reloading TinyASR; long press opens Android IME picker safely), optional number row (default off), key borders toggle, Elder Voice Mode, and gesture-bar padding.
+          - **Typing latency fixes:** Off-main-thread startup checks & local `lastCommittedChar` cache eliminate per-key `getTextBeforeCursor` IPC stutter.
+          - **Complete Bangla, Symbols, Emoji & Image Clipboard:** All Bangla vowels/consonants/matras/conjuncts, 2-page symbols (`৳ $ € £ ¥ ₹`, math, arrows, brackets, legal signs), 270+ emoji with tofu filtering, screenshot/image clipboard capture via `ClipData` URI + `FileProvider`, and OTP/PIN/password/Luhn card filtering.
+
+          ### Privacy Note
+          - **Zero `INTERNET` permission** — voice dictation runs 100% on-device using Telegram TinyASR (`bn.tzf.gz`) and Silero VAD (`silero_vad.onnx`).
+          - No cloud speech APIs, no typed-text analytics, no raw audio storage.
+          - Password fields disable suggestions, learning, clipboard capture, and voice dictation.
+
+          ### Install Steps
+          1. Download `${{ steps.meta.outputs.apk_name }}` (and optionally verify SHA-256 against `${{ steps.meta.outputs.sha_name }}`).
+          2. Open the APK on your Android phone and allow installing from your browser/files app.
+          3. Open **KothaKey** → enable keyboard → select KothaKey → grant Microphone permission → run optional 2-step Voice Calibration.
+
+          ### Known Issues / Not Yet Included
+          - Real-device tuning at 25–45 cm is actively tested on Nothing Phone A059; please share privacy-safe Diagnostics report if quiet voice needs tuning.
+          - Swipe/glide typing, offline Bangla↔English neural translation, GIF/stickers, and automatic `MediaStore` screenshot watching (avoided to prevent broad storage permissions) are not included yet.
+          - Not published on Google Play Store — install directly from GitHub Releases.
+          EOF
+
+      - name: Upload release artifacts to workflow run
+        uses: actions/upload-artifact@v4
+        with:
+          name: kothakey-release-${{ steps.meta.outputs.tag }}
+          path: release-out/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: KothaKey ${{ steps.meta.outputs.tag }}
+          body_path: release-out/RELEASE_NOTES.md
+          prerelease: false
+          files: |
+            release-out/${{ steps.meta.outputs.apk_name }}
+            release-out/${{ steps.meta.outputs.sha_name }}
