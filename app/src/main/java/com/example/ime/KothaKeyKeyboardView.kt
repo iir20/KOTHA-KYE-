@@ -19,19 +19,15 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -88,10 +84,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.example.asr.DictationUiState
+import com.example.data.BanglaLayoutMode
 import com.example.data.KeyboardLanguage
 import com.example.data.KothaKeySettings
 import com.example.data.OneHandedMode
 import com.example.data.db.ClipboardItem
+import com.example.text.SuggestionBarResult
+import com.example.text.SuggestionItem
 import com.example.ui.theme.LocalKeyboardPalette
 import com.example.ui.theme.StatusReadyGreen
 import kotlinx.coroutines.Job
@@ -106,6 +105,8 @@ enum class KeyboardPanel {
     KEYS, CLIPBOARD, EMOJI
 }
 
+private const val GBOARD_LONG_PRESS_MS = 280L
+
 @Composable
 fun KothaKeyKeyboardView(
     settings: KothaKeySettings,
@@ -115,7 +116,7 @@ fun KothaKeyKeyboardView(
     isPasswordField: Boolean,
     enterActionType: EnterActionType,
     activePanel: KeyboardPanel,
-    suggestions: List<String>,
+    suggestionBar: SuggestionBarResult,
     clipboardItems: List<ClipboardItem>,
     dictationState: DictationUiState,
     showClearConfirm: Boolean,
@@ -127,7 +128,7 @@ fun KothaKeyKeyboardView(
     onShiftToggle: () -> Unit,
     onSymbolsToggle: () -> Unit,
     onLanguageCycle: () -> Unit,
-    onSuggestionClick: (String) -> Unit,
+    onSuggestionClick: (SuggestionItem) -> Unit,
     onToggleSuggestions: () -> Unit,
     onPanelChange: (KeyboardPanel) -> Unit,
     onPasteClip: (String) -> Unit,
@@ -148,6 +149,9 @@ fun KothaKeyKeyboardView(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalKeyboardPalette.current
+    val effectivePhonetic = language == KeyboardLanguage.BANGLISH ||
+        (language == KeyboardLanguage.BANGLA && settings.banglaLayoutMode == BanglaLayoutMode.PHONETIC)
+
     val keyHeight = remember(settings.keyboardHeight, settings.accessibilityLargeMode) {
         val base = settings.keyboardHeight.keyHeightDp.dp
         if (settings.accessibilityLargeMode) base + 6.dp else base
@@ -155,9 +159,9 @@ fun KothaKeyKeyboardView(
     val rowSpacing = 5.dp
     // Fixed height for the body panel so switching KEYS / CLIPBOARD / EMOJI causes zero jump
     val bodyHeight = remember(keyHeight, settings.showNumberRow) {
-        val baseRows = 5 // 4 char rows + bottom bar
+        val baseRows = 5
         val extraRow = if (settings.showNumberRow) 1 else 0
-        keyHeight * (baseRows + extraRow) + rowSpacing * (baseRows + extraRow - 1) + 12.dp
+        keyHeight * (baseRows + extraRow) + rowSpacing * (baseRows + extraRow - 1) + 14.dp
     }
 
     Column(
@@ -167,12 +171,12 @@ fun KothaKeyKeyboardView(
             .navigationBarsPadding()
             .padding(bottom = 6.dp)
     ) {
-        // Isolated toolbar + suggestion/voice status strip
         KeyboardToolbarStrip(
             language = language,
+            isPhoneticBangla = effectivePhonetic,
             activePanel = activePanel,
             showSuggestions = settings.showSuggestions && !isPasswordField,
-            suggestions = suggestions,
+            suggestionBar = suggestionBar,
             dictationState = dictationState,
             showClearConfirm = showClearConfirm,
             onSuggestionClick = onSuggestionClick,
@@ -185,7 +189,6 @@ fun KothaKeyKeyboardView(
             onCancelClear = onCancelClear
         )
 
-        // Body panel with fixed height (no jump when switching panels)
         when (activePanel) {
             KeyboardPanel.CLIPBOARD -> ClipboardPanel(
                 items = clipboardItems,
@@ -203,10 +206,10 @@ fun KothaKeyKeyboardView(
             KeyboardPanel.EMOJI -> EmojiPanel(
                 recentEmojis = settings.recentEmojis,
                 panelHeight = bodyHeight,
-                returnLabel = when (language) {
-                    KeyboardLanguage.BANGLA -> "কখ"
-                    KeyboardLanguage.BANGLISH -> "Bn"
-                    KeyboardLanguage.ENGLISH -> "ABC"
+                returnLabel = when {
+                    effectivePhonetic -> "Bn"
+                    language == KeyboardLanguage.BANGLA -> "কখ"
+                    else -> "ABC"
                 },
                 onEmojiInsert = onEmojiInsert,
                 onBackspace = onBackspace,
@@ -235,6 +238,7 @@ fun KothaKeyKeyboardView(
                     ) {
                         KeyboardCharacterGrid(
                             language = language,
+                            usePhoneticLayout = effectivePhonetic,
                             isShifted = isShifted,
                             isSymbolsMode = isSymbolsMode,
                             showNumberRow = settings.showNumberRow,
@@ -251,6 +255,7 @@ fun KothaKeyKeyboardView(
 
                         KeyboardBottomBar(
                             language = language,
+                            isPhoneticBangla = effectivePhonetic,
                             isSymbolsMode = isSymbolsMode,
                             enterActionType = enterActionType,
                             keyHeight = keyHeight,
@@ -317,12 +322,13 @@ private fun OneHandedGutter(
 @Composable
 private fun KeyboardToolbarStrip(
     language: KeyboardLanguage,
+    isPhoneticBangla: Boolean,
     activePanel: KeyboardPanel,
     showSuggestions: Boolean,
-    suggestions: List<String>,
+    suggestionBar: SuggestionBarResult,
     dictationState: DictationUiState,
     showClearConfirm: Boolean,
-    onSuggestionClick: (String) -> Unit,
+    onSuggestionClick: (SuggestionItem) -> Unit,
     onToggleSuggestions: () -> Unit,
     onPanelChange: (KeyboardPanel) -> Unit,
     onLanguageCycle: () -> Unit,
@@ -338,7 +344,6 @@ private fun KeyboardToolbarStrip(
             .fillMaxWidth()
             .background(palette.stripBackground)
     ) {
-        // Inline confirmation strip for destructive voice command
         AnimatedVisibility(visible = showClearConfirm) {
             Row(
                 modifier = Modifier
@@ -382,7 +387,6 @@ private fun KeyboardToolbarStrip(
             }
         }
 
-        // Voice status/error strip (isolated recomposition)
         when {
             dictationState.isRecording || dictationState.isLoadingModel || dictationState.isProcessing -> {
                 Row(
@@ -396,7 +400,7 @@ private fun KeyboardToolbarStrip(
                     if (dictationState.isRecording) {
                         LiveWaveformBars(
                             bars = dictationState.waveformBars.takeLast(12),
-                            barColor = palette.micRecordingBackground
+                            barColor = if (dictationState.currentSnrDb >= 8f) StatusReadyGreen else palette.micRecordingBackground
                         )
                     } else {
                         CircularProgressIndicator(
@@ -410,7 +414,7 @@ private fun KeyboardToolbarStrip(
                             dictationState.isLoadingModel -> "মডেল লোড হচ্ছে..."
                             dictationState.isProcessing -> "প্রক্রিয়াকরণ হচ্ছে..."
                             dictationState.partialText.isNotBlank() -> dictationState.partialText
-                            else -> "শুনছি..."
+                            else -> dictationState.gateState.labelBn + "..."
                         },
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = palette.keyLabel,
@@ -483,11 +487,10 @@ private fun KeyboardToolbarStrip(
             }
 
             else -> {
-                // Daily-use toolbar with quick actions + suggestions
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(46.dp)
                         .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -523,27 +526,42 @@ private fun KeyboardToolbarStrip(
                         )
                     }
 
-                    if (showSuggestions && activePanel == KeyboardPanel.KEYS && suggestions.isNotEmpty()) {
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    // Gboard-style 3-slot suggestion strip
+                    if (showSuggestions && activePanel == KeyboardPanel.KEYS && suggestionBar.items.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(horizontal = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(suggestions) { word ->
+                            suggestionBar.items.take(3).forEach { item ->
+                                val isAutoReady = item.text == suggestionBar.autoAcceptCandidate
                                 Surface(
-                                    onClick = { onSuggestionClick(word) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = palette.suggestionChipBg,
-                                    border = BorderStroke(0.5.dp, palette.keyBorder)
+                                    onClick = { onSuggestionClick(item) },
+                                    modifier = Modifier.weight(1f).height(34.dp),
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = when {
+                                        isAutoReady -> palette.primaryActionBg.copy(alpha = 0.16f)
+                                        item.isPrimary -> palette.suggestionChipBg
+                                        else -> Color.Transparent
+                                    },
+                                    border = if (isAutoReady) BorderStroke(1.dp, palette.primaryActionBg.copy(alpha = 0.55f))
+                                    else null
                                 ) {
-                                    Text(
-                                        text = word,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.suggestionChipText,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (item.isOriginal && !item.isPrimary) "\"${item.text}\"" else item.text,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (item.isPrimary || isAutoReady) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (isAutoReady) palette.primaryActionBg else palette.suggestionChipText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -555,10 +573,11 @@ private fun KeyboardToolbarStrip(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = when (language) {
-                                    KeyboardLanguage.BANGLA -> "বাংলা"
-                                    KeyboardLanguage.BANGLISH -> "Banglish"
-                                    KeyboardLanguage.ENGLISH -> "English"
+                                text = when {
+                                    language == KeyboardLanguage.BANGLISH -> "Banglish → বাংলা"
+                                    isPhoneticBangla -> "বাংলা (ফোনেটিক)"
+                                    language == KeyboardLanguage.BANGLA -> "বাংলা"
+                                    else -> "English"
                                 } + " · Offline",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.keySubLabel
@@ -648,6 +667,7 @@ private fun LiveWaveformBars(bars: List<Float>, barColor: Color) {
 @Composable
 private fun KeyboardCharacterGrid(
     language: KeyboardLanguage,
+    usePhoneticLayout: Boolean,
     isShifted: Boolean,
     isSymbolsMode: Boolean,
     showNumberRow: Boolean,
@@ -661,23 +681,23 @@ private fun KeyboardCharacterGrid(
     onShiftToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val rows = remember(language, isShifted, isSymbolsMode) {
+    val rows = remember(language, usePhoneticLayout, isShifted, isSymbolsMode) {
         when {
             isSymbolsMode && language == KeyboardLanguage.BANGLA -> KeyboardLayouts.banglaSymbolsRows
             isSymbolsMode -> KeyboardLayouts.englishSymbolsRows
+            usePhoneticLayout && isShifted -> KeyboardLayouts.englishUpperRows
+            usePhoneticLayout -> KeyboardLayouts.englishLowerRows
             language == KeyboardLanguage.BANGLA && isShifted -> KeyboardLayouts.banglaShiftedRows
             language == KeyboardLanguage.BANGLA -> KeyboardLayouts.banglaPrimaryRows
-            language == KeyboardLanguage.BANGLISH && isShifted -> KeyboardLayouts.englishUpperRows
-            language == KeyboardLanguage.BANGLISH -> KeyboardLayouts.englishLowerRows
             isShifted -> KeyboardLayouts.englishUpperRows
             else -> KeyboardLayouts.englishLowerRows
         }
     }
 
-    val fontSizeSp = remember(accessibilityLargeMode, language) {
+    val fontSizeSp = remember(accessibilityLargeMode, language, usePhoneticLayout) {
         when {
             accessibilityLargeMode -> 22.sp
-            language == KeyboardLanguage.BANGLA -> 20.sp
+            language == KeyboardLanguage.BANGLA && !usePhoneticLayout -> 20.sp
             else -> 19.sp
         }
     }
@@ -686,10 +706,9 @@ private fun KeyboardCharacterGrid(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(rowSpacing, Alignment.CenterVertically)
     ) {
-        // Optional number row
         if (showNumberRow && !isSymbolsMode) {
-            val numberRow = remember(language) {
-                if (language == KeyboardLanguage.BANGLA) KeyboardLayouts.banglaNumberRow
+            val numberRow = remember(language, usePhoneticLayout) {
+                if (language == KeyboardLanguage.BANGLA && !usePhoneticLayout) KeyboardLayouts.banglaNumberRow
                 else KeyboardLayouts.englishNumberRow
             }
             Row(
@@ -709,8 +728,8 @@ private fun KeyboardCharacterGrid(
             }
         }
 
-        // Banglish quick vowel/punctuation row
-        if (language == KeyboardLanguage.BANGLISH && !isSymbolsMode) {
+        // Banglish / Phonetic Bangla quick diacritic & conjunct helper row
+        if (usePhoneticLayout && !isSymbolsMode) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -739,10 +758,10 @@ private fun KeyboardCharacterGrid(
                     SpecialActionKey(
                         onClick = onShiftToggle,
                         active = isShifted,
-                        contentDescription = if (language == KeyboardLanguage.BANGLA) "যুক্তাক্ষর ও স্বরবর্ণ" else "Shift",
+                        contentDescription = if (language == KeyboardLanguage.BANGLA && !usePhoneticLayout) "যুক্তাক্ষর ও স্বরবর্ণ" else "Shift",
                         modifier = Modifier.weight(1.35f).height(keyHeight).testTag("kb_shift_btn")
                     ) {
-                        if (language == KeyboardLanguage.BANGLA) {
+                        if (language == KeyboardLanguage.BANGLA && !usePhoneticLayout) {
                             Text(
                                 text = if (isShifted) "কখ" else "অআ",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
@@ -787,6 +806,7 @@ private fun KeyboardCharacterGrid(
 @Composable
 private fun KeyboardBottomBar(
     language: KeyboardLanguage,
+    isPhoneticBangla: Boolean,
     isSymbolsMode: Boolean,
     enterActionType: EnterActionType,
     keyHeight: Dp,
@@ -829,7 +849,7 @@ private fun KeyboardBottomBar(
         ) {
             Text(
                 text = when (language) {
-                    KeyboardLanguage.BANGLA -> "বাং"
+                    KeyboardLanguage.BANGLA -> if (isPhoneticBangla) "অ↔a" else "বাং"
                     KeyboardLanguage.BANGLISH -> "Bng"
                     KeyboardLanguage.ENGLISH -> "EN"
                 },
@@ -837,10 +857,9 @@ private fun KeyboardBottomBar(
             )
         }
 
-        // Spacebar with horizontal cursor swipe
         SpacebarKey(
             label = when (language) {
-                KeyboardLanguage.BANGLA -> "বাংলা"
+                KeyboardLanguage.BANGLA -> if (isPhoneticBangla) "ফোনেটিক" else "বাংলা"
                 KeyboardLanguage.BANGLISH -> "Banglish"
                 KeyboardLanguage.ENGLISH -> "English"
             },
@@ -850,7 +869,6 @@ private fun KeyboardBottomBar(
             modifier = Modifier.weight(2.45f)
         )
 
-        // Large 5-state Offline Mic Button (isolated recomposition, safe tap-vs-hold)
         LargeMicKey(
             dictationState = dictationState,
             height = bottomHeight,
@@ -860,7 +878,6 @@ private fun KeyboardBottomBar(
             modifier = Modifier.weight(1.55f)
         )
 
-        // Enter / Send / Search key
         Surface(
             onClick = onEnter,
             modifier = Modifier.weight(1.15f).height(bottomHeight).testTag("kb_enter_btn"),
@@ -996,7 +1013,6 @@ private fun LargeMicKey(
             .semantics {
                 contentDescription = if (dictationState.isRecording) "ভয়েস রেকর্ড বন্ধ করুন" else "বাংলা ভয়েস টাইপিং"
             }
-            // Safe tap-vs-hold gesture using Unit key so mid-press state change never drops release!
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
@@ -1013,11 +1029,7 @@ private fun LargeMicKey(
                     } finally {
                         holdJob.cancel()
                     }
-                    if (holdStarted) {
-                        latestHoldEnd()
-                    } else {
-                        latestTap()
-                    }
+                    if (holdStarted) latestHoldEnd() else latestTap()
                 }
             },
         shape = RoundedCornerShape(14.dp),
@@ -1066,7 +1078,6 @@ private fun CharKey(
 ) {
     val palette = LocalKeyboardPalette.current
     val scope = rememberCoroutineScope()
-    val viewConfig = LocalViewConfiguration.current
     var isPressed by remember { mutableStateOf(false) }
     var showAlternates by remember { mutableStateOf(false) }
     val latestOnPress by rememberUpdatedState(onPress)
@@ -1083,7 +1094,7 @@ private fun CharKey(
                         var longPressed = false
                         val lpJob: Job? = if (spec.alternates.isNotEmpty()) {
                             scope.launch {
-                                delay(viewConfig.longPressTimeoutMillis)
+                                delay(GBOARD_LONG_PRESS_MS)
                                 longPressed = true
                                 showAlternates = true
                             }
@@ -1096,9 +1107,7 @@ private fun CharKey(
                             lpJob?.cancel()
                             isPressed = false
                         }
-                        if (!longPressed) {
-                            latestOnPress(spec.output)
-                        }
+                        if (!longPressed) latestOnPress(spec.output)
                     }
                 },
             shape = RoundedCornerShape(9.dp),
@@ -1131,7 +1140,6 @@ private fun CharKey(
             }
         }
 
-        // Tactile key preview popup above the pressed key
         if (showPreview && isPressed && !showAlternates) {
             Popup(
                 alignment = Alignment.TopCenter,
@@ -1158,7 +1166,6 @@ private fun CharKey(
             }
         }
 
-        // Long-press alternates popup (Bangla conjuncts / English digits)
         if (showAlternates && spec.alternates.isNotEmpty()) {
             Popup(
                 alignment = Alignment.TopCenter,
@@ -1266,10 +1273,10 @@ private fun BackspaceKey(
                     pressed = true
                     latestBackspace()
                     val repeatJob = scope.launch {
-                        delay(380L)
+                        delay(360L)
                         while (true) {
                             latestBackspace()
-                            delay(55L)
+                            delay(50L)
                         }
                     }
                     try {

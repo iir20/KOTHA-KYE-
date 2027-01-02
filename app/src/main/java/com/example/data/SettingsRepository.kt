@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.asr.AudioSourcePreference
+import com.example.asr.VadStrictness
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,6 +22,7 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val DEFAULT_LANGUAGE = stringPreferencesKey("default_language")
+        val BANGLA_LAYOUT_MODE = stringPreferencesKey("bangla_layout_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_THEME = stringPreferencesKey("accent_theme")
         val KEYBOARD_HEIGHT = stringPreferencesKey("keyboard_height")
@@ -29,6 +32,7 @@ class SettingsRepository(private val context: Context) {
         val SHOW_NUMBER_ROW = booleanPreferencesKey("show_number_row")
         val KEY_PREVIEW = booleanPreferencesKey("key_preview_enabled")
         val SHOW_SUGGESTIONS = booleanPreferencesKey("show_suggestions")
+        val AUTO_CONVERT_BANGLISH = booleanPreferencesKey("auto_convert_banglish")
         val AUTO_CAP_ENGLISH = booleanPreferencesKey("auto_cap_english")
         val DOUBLE_SPACE_PERIOD = booleanPreferencesKey("double_space_period")
         val AUTO_SPACE = booleanPreferencesKey("auto_space_after_dictation")
@@ -36,6 +40,8 @@ class SettingsRepository(private val context: Context) {
         val HIGH_CONTRAST = booleanPreferencesKey("high_contrast_mode")
         val NUMBER_FORMAT = stringPreferencesKey("number_format_mode")
         val ENGLISH_WORD_MODE = stringPreferencesKey("english_word_mode")
+        val AUDIO_SOURCE_PREF = stringPreferencesKey("audio_source_pref")
+        val VAD_STRICTNESS = stringPreferencesKey("vad_strictness")
         val ACCESSIBILITY_LARGE = booleanPreferencesKey("accessibility_large_mode")
         val CLIPBOARD_ENABLED = booleanPreferencesKey("clipboard_enabled")
         val CLIPBOARD_MAX_ITEMS = intPreferencesKey("clipboard_max_items")
@@ -47,6 +53,7 @@ class SettingsRepository(private val context: Context) {
     val settingsFlow: Flow<KothaKeySettings> = context.kothaKeyDataStore.data.map { prefs ->
         KothaKeySettings(
             defaultLanguage = prefs[Keys.DEFAULT_LANGUAGE].toEnumOrDefault(KeyboardLanguage.BANGLA),
+            banglaLayoutMode = prefs[Keys.BANGLA_LAYOUT_MODE].toEnumOrDefault(BanglaLayoutMode.TRADITIONAL),
             themeMode = prefs[Keys.THEME_MODE].toEnumOrDefault(ThemeMode.SYSTEM),
             accentTheme = prefs[Keys.ACCENT_THEME].toEnumOrDefault(AccentTheme.TEAL),
             keyboardHeight = prefs[Keys.KEYBOARD_HEIGHT].toEnumOrDefault(KeyboardHeight.MEDIUM),
@@ -56,6 +63,7 @@ class SettingsRepository(private val context: Context) {
             showNumberRow = prefs[Keys.SHOW_NUMBER_ROW] ?: false,
             keyPreviewEnabled = prefs[Keys.KEY_PREVIEW] ?: true,
             showSuggestions = prefs[Keys.SHOW_SUGGESTIONS] ?: true,
+            autoConvertBanglishOnSpace = prefs[Keys.AUTO_CONVERT_BANGLISH] ?: true,
             autoCapitalizeEnglish = prefs[Keys.AUTO_CAP_ENGLISH] ?: true,
             doubleSpacePeriod = prefs[Keys.DOUBLE_SPACE_PERIOD] ?: true,
             autoSpaceAfterDictation = prefs[Keys.AUTO_SPACE] ?: true,
@@ -63,6 +71,8 @@ class SettingsRepository(private val context: Context) {
             highContrastMode = prefs[Keys.HIGH_CONTRAST] ?: false,
             numberFormatMode = prefs[Keys.NUMBER_FORMAT].toEnumOrDefault(NumberFormatMode.BANGLA_DIGITS),
             englishWordMode = prefs[Keys.ENGLISH_WORD_MODE].toEnumOrDefault(EnglishWordMode.KEEP_ENGLISH),
+            audioSourcePreference = prefs[Keys.AUDIO_SOURCE_PREF].toEnumOrDefault(AudioSourcePreference.AUTO),
+            vadStrictness = prefs[Keys.VAD_STRICTNESS].toEnumOrDefault(VadStrictness.BALANCED),
             accessibilityLargeMode = prefs[Keys.ACCESSIBILITY_LARGE] ?: false,
             clipboardEnabled = prefs[Keys.CLIPBOARD_ENABLED] ?: true,
             clipboardMaxItems = prefs[Keys.CLIPBOARD_MAX_ITEMS] ?: 30,
@@ -76,6 +86,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setDefaultLanguage(value: KeyboardLanguage) = edit { it[Keys.DEFAULT_LANGUAGE] = value.name }
+    suspend fun setBanglaLayoutMode(value: BanglaLayoutMode) = edit { it[Keys.BANGLA_LAYOUT_MODE] = value.name }
     suspend fun setThemeMode(value: ThemeMode) = edit { it[Keys.THEME_MODE] = value.name }
     suspend fun setAccentTheme(value: AccentTheme) = edit { it[Keys.ACCENT_THEME] = value.name }
     suspend fun setKeyboardHeight(value: KeyboardHeight) = edit { it[Keys.KEYBOARD_HEIGHT] = value.name }
@@ -85,6 +96,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setShowNumberRow(value: Boolean) = edit { it[Keys.SHOW_NUMBER_ROW] = value }
     suspend fun setKeyPreviewEnabled(value: Boolean) = edit { it[Keys.KEY_PREVIEW] = value }
     suspend fun setShowSuggestions(value: Boolean) = edit { it[Keys.SHOW_SUGGESTIONS] = value }
+    suspend fun setAutoConvertBanglishOnSpace(value: Boolean) = edit { it[Keys.AUTO_CONVERT_BANGLISH] = value }
     suspend fun setAutoCapitalizeEnglish(value: Boolean) = edit { it[Keys.AUTO_CAP_ENGLISH] = value }
     suspend fun setDoubleSpacePeriod(value: Boolean) = edit { it[Keys.DOUBLE_SPACE_PERIOD] = value }
     suspend fun setAutoSpaceAfterDictation(value: Boolean) = edit { it[Keys.AUTO_SPACE] = value }
@@ -92,6 +104,8 @@ class SettingsRepository(private val context: Context) {
     suspend fun setHighContrastMode(value: Boolean) = edit { it[Keys.HIGH_CONTRAST] = value }
     suspend fun setNumberFormatMode(value: NumberFormatMode) = edit { it[Keys.NUMBER_FORMAT] = value.name }
     suspend fun setEnglishWordMode(value: EnglishWordMode) = edit { it[Keys.ENGLISH_WORD_MODE] = value.name }
+    suspend fun setAudioSourcePreference(value: AudioSourcePreference) = edit { it[Keys.AUDIO_SOURCE_PREF] = value.name }
+    suspend fun setVadStrictness(value: VadStrictness) = edit { it[Keys.VAD_STRICTNESS] = value.name }
     suspend fun setAccessibilityLargeMode(value: Boolean) = edit { it[Keys.ACCESSIBILITY_LARGE] = value }
     suspend fun setClipboardEnabled(value: Boolean) = edit { it[Keys.CLIPBOARD_ENABLED] = value }
     suspend fun setClipboardMaxItems(value: Int) = edit { it[Keys.CLIPBOARD_MAX_ITEMS] = value.coerceIn(5, 100) }
@@ -109,6 +123,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun applySettings(s: KothaKeySettings) = edit { prefs ->
         prefs[Keys.DEFAULT_LANGUAGE] = s.defaultLanguage.name
+        prefs[Keys.BANGLA_LAYOUT_MODE] = s.banglaLayoutMode.name
         prefs[Keys.THEME_MODE] = s.themeMode.name
         prefs[Keys.ACCENT_THEME] = s.accentTheme.name
         prefs[Keys.KEYBOARD_HEIGHT] = s.keyboardHeight.name
@@ -118,6 +133,7 @@ class SettingsRepository(private val context: Context) {
         prefs[Keys.SHOW_NUMBER_ROW] = s.showNumberRow
         prefs[Keys.KEY_PREVIEW] = s.keyPreviewEnabled
         prefs[Keys.SHOW_SUGGESTIONS] = s.showSuggestions
+        prefs[Keys.AUTO_CONVERT_BANGLISH] = s.autoConvertBanglishOnSpace
         prefs[Keys.AUTO_CAP_ENGLISH] = s.autoCapitalizeEnglish
         prefs[Keys.DOUBLE_SPACE_PERIOD] = s.doubleSpacePeriod
         prefs[Keys.AUTO_SPACE] = s.autoSpaceAfterDictation
@@ -125,6 +141,8 @@ class SettingsRepository(private val context: Context) {
         prefs[Keys.HIGH_CONTRAST] = s.highContrastMode
         prefs[Keys.NUMBER_FORMAT] = s.numberFormatMode.name
         prefs[Keys.ENGLISH_WORD_MODE] = s.englishWordMode.name
+        prefs[Keys.AUDIO_SOURCE_PREF] = s.audioSourcePreference.name
+        prefs[Keys.VAD_STRICTNESS] = s.vadStrictness.name
         prefs[Keys.ACCESSIBILITY_LARGE] = s.accessibilityLargeMode
         prefs[Keys.CLIPBOARD_ENABLED] = s.clipboardEnabled
         prefs[Keys.CLIPBOARD_MAX_ITEMS] = s.clipboardMaxItems

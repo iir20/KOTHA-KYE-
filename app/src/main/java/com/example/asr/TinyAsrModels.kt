@@ -10,6 +10,12 @@ enum class ModelState {
     MODEL_CORRUPT
 }
 
+enum class AudioSourcePreference(val displayBn: String, val displayEn: String) {
+    AUTO("স্বয়ংক্রিয়", "Auto (VOICE_REC → MIC)"),
+    VOICE_RECOGNITION("ভয়েস রিকগনিশন", "VOICE_RECOGNITION"),
+    MIC("মাইক্রোফোন (MIC)", "MIC + noise gate")
+}
+
 data class TinyAsrModelInfo(
     val languageCode: String = "bn",
     val expectedModelFileName: String = "bn.tzf.gz",
@@ -81,12 +87,17 @@ sealed class DictationError(val shortBn: String, val detailEn: String) {
 
     data object EmptySpeech : DictationError(
         "কোনো কথা শোনা যায়নি",
-        "No speech transcript returned and microphone energy was near silence."
+        "Speech gate did not detect clear speech above room noise."
     )
 
     data class NoTranscriptWithAudio(val peak: Float, val dbfs: Float) : DictationError(
         "শব্দ শোনা গেছে, কিন্তু টেক্সট আসেনি",
-        String.format("Audio captured (peak=%.3f, %.1f dBFS) but TinyASR returned empty text. Copy diagnostics below.", peak, dbfs)
+        String.format("Audio captured (peak=%.3f, %.1f dBFS) but TinyASR returned empty text.", peak, dbfs)
+    )
+
+    data class RejectedNoise(val reason: SpeechRejectReason, val detail: String) : DictationError(
+        "কোনো কথা শোনা যায়নি",
+        "Rejected as noise ($reason): $detail"
     )
 
     data class RecognitionFailed(val reason: String) : DictationError(
@@ -131,6 +142,19 @@ data class DictationMetrics(
     val vadScore: Float = 0f,
     val speechFrames: Int = 0,
     val totalFrames: Int = 0,
+    val noiseFloorRms: Float = 0f,
+    val noiseFloorDbfs: Float = -96f,
+    val speechRms: Float = 0f,
+    val speechDbfs: Float = -96f,
+    val snrDb: Float = 0f,
+    val gateState: SpeechGateState = SpeechGateState.LISTENING,
+    val vadThreshold: Float = 0.45f,
+    val consecutiveSpeechFrames: Int = 0,
+    val validSpeechDurationMs: Long = 0L,
+    val speechRatio: Float = 0f,
+    val rejectReason: SpeechRejectReason = SpeechRejectReason.NONE,
+    val rejectedCandidateText: String = "",
+    val audioEffectsInfo: String = "none",
     val partialEventCount: Int = 0,
     val commitEventCount: Int = 0,
     val replaceEventCount: Int = 0,
@@ -141,7 +165,7 @@ data class DictationMetrics(
     val suggestionLatencyMs: Long = 0L
 ) {
     /**
-     * Generates a safe copyable diagnostic report with ZERO raw audio data.
+     * Generates a privacy-safe copyable diagnostic report with ZERO raw audio data.
      */
     fun toDiagnosticReport(modelInfo: TinyAsrModelInfo, lastError: DictationError?): String = buildString {
         appendLine("KothaKey Voice Diagnostics (NO raw audio)")
@@ -151,12 +175,15 @@ data class DictationMetrics(
         if (!modelInfo.nativeError.isNullOrBlank()) appendLine("Native Error: ${modelInfo.nativeError}")
         appendLine("Model File: ${modelInfo.modelFilePath ?: "missing"} (${modelInfo.actualModelBytes} B)")
         appendLine("VAD File: ${modelInfo.vadFilePath ?: "none"} (${modelInfo.actualVadBytes} B)")
-        appendLine("Audio Source: $audioSourceUsed (fallbackToMic=$fellBackToMicSource)")
+        appendLine("Audio Source: $audioSourceUsed (fallbackToMic=$fellBackToMicSource, effects=$audioEffectsInfo)")
         appendLine("Format: ${sampleRateHz} Hz, MONO, PCM_16BIT, buffer=${bufferSizeBytes} B")
         appendLine("Samples Read: $totalSamplesRead (nonZero=$nonZeroSamples, readErrors=$readErrorCount, lastErr=$lastReadErrorCode)")
-        appendLine(String.format("Signal: maxRMS=%.4f peak=%.4f lastDb=%.1f dBFS vadScore=%.2f", maxRms, peakAmplitude, lastDbfs, vadScore))
-        appendLine("VAD Frames: speech=$speechFrames / total=$totalFrames")
+        appendLine(String.format("Signal: maxRMS=%.4f peak=%.4f lastDb=%.1f dBFS vadScore=%.2f (thresh=%.2f)", maxRms, peakAmplitude, lastDbfs, vadScore, vadThreshold))
+        appendLine(String.format("Noise Floor: %.4f RMS (%.1f dBFS) | Speech: %.4f RMS (%.1f dBFS) | SNR: %.1f dB", noiseFloorRms, noiseFloorDbfs, speechRms, speechDbfs, snrDb))
+        appendLine(String.format("Speech Gate: state=%s valid=%dms ratio=%.2f consec=%d frames=%d/%d", gateState, validSpeechDurationMs, speechRatio, consecutiveSpeechFrames, speechFrames, totalFrames))
+        appendLine("Reject Reason: $rejectReason" + if (rejectedCandidateText.isNotBlank()) " (discarded len=${rejectedCandidateText.length})" else "")
         appendLine("Timings: duration=${recordingDurationMs}ms load=${modelLoadTimeMs}ms rec=${recognitionTimeMs}ms mem=${String.format("%.1f", approxMemoryMb)}MB")
+        appendLine("Typing Latency: keyCommit=${keyCommitLatencyUs}us suggestion=${suggestionLatencyMs}ms")
         appendLine("TinyASR Events: partial=$partialEventCount commit=$commitEventCount replace=$replaceEventCount eou=$eouEventCount")
         if (lastRawEventSnippet.isNotBlank()) appendLine("Last Push JSON: $lastRawEventSnippet")
         if (finishRawEventSnippet.isNotBlank()) appendLine("Finish JSON: $finishRawEventSnippet")

@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DictationUiState(
     val isRecording: Boolean = false,
@@ -30,6 +33,12 @@ data class DictationUiState(
     val currentPeak: Float = 0f,
     val currentDbfs: Float = -96f,
     val currentVadScore: Float = 0f,
+    val noiseFloorRms: Float = 0f,
+    val noiseFloorDbfs: Float = -96f,
+    val currentSnrDb: Float = 0f,
+    val gateState: SpeechGateState = SpeechGateState.LISTENING,
+    val consecutiveSpeechFrames: Int = 0,
+    val validSpeechDurationMs: Long = 0L,
     val speechFrames: Int = 0,
     val totalFrames: Int = 0,
     val audioSourceName: String = "—",
@@ -45,12 +54,15 @@ data class DictationUiState(
 /**
  * Shared offline dictation pipeline used identically by BOTH Test Screen and KothaKeyImeService.
  *
- * Key reliability fixes:
- * - Tries VOICE_RECOGNITION first, automatically falls back to MIC if init/start fails
- *   OR if the first ~600ms of reads are dead zero samples (common on some Snapdragon HALs).
- * - Uses official TinyASR JSON array event parsing (commit/replace/partial/eou).
- * - NEVER hard-discards audio if local VAD misses speech — always finishes TinyASR session.
- * - Always records real metrics (duration, load ms, rec ms, memory, RMS, peak, dBFS, events).
+ * Phase 1 silence-fix guarantees:
+ * - Adaptive ambient noise floor calibration & SNR measurement (never amplifies silence!).
+ * - Ignores initial tap transient (160ms) after pressing mic button.
+ * - Buffers audio in a 500ms pre-roll ring buffer; NEVER starts/pushes silence to TinyASR
+ *   until the strict SpeechGate actually opens.
+ * - Auto-endpoints after 850ms silence following speech, or 5.5s no-speech timeout.
+ * - Post-ASR filter rejects weak one-word commits (e.g. "তাই।" / "তুমি" from room noise)
+ *   using RMS, SNR, valid speech duration, speech ratio, partials, and word start/end timings.
+ * - Atomic double-commit guard ensures an utterance is emitted at most once.
  */
 class AudioCaptureController(
     private val context: Context,
@@ -60,12 +72,14 @@ class AudioCaptureController(
     private val _state = MutableStateFlow(DictationUiState())
     val state: StateFlow<DictationUiState> = _state.asStateFlow()
 
-    private val vad = LocalVadDetector()
+    private val vad = LocalVadDetector(speechRmsThreshold = 0.026f, minSpeechFrames = 3)
     private var captureJob: Job? = null
     private var timerJob: Job? = null
 
     @Volatile
     private var stopRequested = false
+
+    private val commitEmitted = AtomicBoolean(false)
 
     fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -90,7 +104,11 @@ class AudioCaptureController(
     }
 
     @SuppressLint("MissingPermission")
-    fun startDictation(onFinalTranscript: (String, DictationMetrics) -> Unit) {
+    fun startDictation(
+        sourcePreference: AudioSourcePreference = AudioSourcePreference.AUTO,
+        vadStrictness: VadStrictness = VadStrictness.BALANCED,
+        onFinalTranscript: (String, DictationMetrics) -> Unit
+    ) {
         if (_state.value.isRecording || _state.value.isProcessing || _state.value.isLoadingModel) return
 
         if (!hasMicPermission()) {
@@ -120,7 +138,9 @@ class AudioCaptureController(
         }
 
         stopRequested = false
+        commitEmitted.set(false)
         vad.reset()
+        val gate = SpeechGate(SpeechGateConfig(strictness = vadStrictness))
         val memBefore = engine.getCurrentApproxMemoryMb()
 
         _state.update {
@@ -135,6 +155,12 @@ class AudioCaptureController(
                 currentPeak = 0f,
                 currentDbfs = -96f,
                 currentVadScore = 0f,
+                noiseFloorRms = 0f,
+                noiseFloorDbfs = -96f,
+                currentSnrDb = 0f,
+                gateState = SpeechGateState.LISTENING,
+                consecutiveSpeechFrames = 0,
+                validSpeechDurationMs = 0L,
                 speechFrames = 0,
                 totalFrames = 0,
                 audioSourceName = "—",
@@ -149,9 +175,11 @@ class AudioCaptureController(
 
         captureJob = scope.launch(Dispatchers.IO) {
             var recorder: AudioRecord? = null
+            var sessionStarted = false
             var modelLoadTimeMs = engine.modelInfo.value.lastLoadTimeMs
             var audioSourceUsed = "VOICE_RECOGNITION"
             var fellBackToMic = false
+            var audioEffectsInfo = "none"
             var bufferSizeBytes = 0
             var totalSamplesRead = 0L
             var totalNonZeroSamples = 0L
@@ -166,48 +194,70 @@ class AudioCaptureController(
             var startWallMs = System.currentTimeMillis()
             var recordingDurationMs = 0L
             var recognitionTimeMs = 0L
+            var endpointRejectReason: SpeechRejectReason? = null
+
+            fun makeMetrics(
+                finalTranscript: String = "",
+                rejectReason: SpeechRejectReason = SpeechRejectReason.NONE,
+                rejectedCandidate: String = ""
+            ) = buildMetrics(
+                recordingDurationMs = recordingDurationMs,
+                finalTranscript = finalTranscript,
+                recognitionTimeMs = recognitionTimeMs,
+                modelLoadTimeMs = modelLoadTimeMs,
+                memBefore = memBefore,
+                audioSourceUsed = audioSourceUsed,
+                fellBackToMic = fellBackToMic,
+                audioEffectsInfo = audioEffectsInfo,
+                bufferSizeBytes = bufferSizeBytes,
+                totalSamplesRead = totalSamplesRead,
+                totalNonZeroSamples = totalNonZeroSamples,
+                readErrors = readErrors,
+                lastReadErr = lastReadErr,
+                gate = gate,
+                strictness = vadStrictness,
+                rejectReason = rejectReason,
+                rejectedCandidate = rejectedCandidate,
+                partialEvents = partialEvents,
+                commitEvents = commitEvents,
+                replaceEvents = replaceEvents,
+                eouEvents = eouEvents,
+                lastRawSnippet = lastRawSnippet,
+                finishRawSnippet = finishRawSnippet
+            )
 
             try {
-                // 1. Ensure model is loaded & session started BEFORE opening AudioRecord
+                // 1. Ensure model is loaded in RAM (session is created lazily ONLY after speech gate opens!)
                 val loadResult = engine.ensureModelsLoaded()
                 if (loadResult.isFailure) {
                     val err = (loadResult.exceptionOrNull() as? TinyAsrEngine.EngineException)?.error
                         ?: DictationError.ModelCorrupt
-                    failWithMetrics(err, buildMetrics(0L, "", 0L, modelLoadTimeMs, memBefore, audioSourceUsed, fellBackToMic, bufferSizeBytes, totalSamplesRead, totalNonZeroSamples, readErrors, lastReadErr, partialEvents, commitEvents, replaceEvents, eouEvents, lastRawSnippet, finishRawSnippet))
+                    failWithMetrics(err, makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH))
                     return@launch
                 }
                 modelLoadTimeMs = loadResult.getOrDefault(modelLoadTimeMs)
 
-                val sessionResult = engine.startSession("bn")
-                if (sessionResult.isFailure) {
-                    val err = (sessionResult.exceptionOrNull() as? TinyAsrEngine.EngineException)?.error
-                        ?: DictationError.RecognitionFailed("Session start failed")
-                    failWithMetrics(err, buildMetrics(0L, "", 0L, modelLoadTimeMs, memBefore, audioSourceUsed, fellBackToMic, bufferSizeBytes, totalSamplesRead, totalNonZeroSamples, readErrors, lastReadErr, partialEvents, commitEvents, replaceEvents, eouEvents, lastRawSnippet, finishRawSnippet))
-                    return@launch
-                }
-
-                // 2. Initialize AudioRecord: try VOICE_RECOGNITION first, fallback to MIC
+                // 2. Initialize AudioRecord according to preference
                 val minBuffer = AudioRecord.getMinBufferSize(
                     TinyAsrEngine.SAMPLE_RATE_HZ,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
                 if (minBuffer <= 0) {
-                    engine.finishSession()
-                    failWithMetrics(DictationError.MicBusy, buildMetrics(0L, "", 0L, modelLoadTimeMs, memBefore, "FAILED", false, minBuffer, 0L, 0L, 1, minBuffer, 0, 0, 0, 0, "", ""))
+                    failWithMetrics(DictationError.MicBusy, makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH))
                     return@launch
                 }
                 bufferSizeBytes = (minBuffer * 4).coerceAtLeast(6400)
 
-                val opened = openBestAudioRecord(bufferSizeBytes)
+                val opened = openBestAudioRecord(sourcePreference, bufferSizeBytes)
                 if (opened == null) {
-                    engine.finishSession()
-                    failWithMetrics(DictationError.MicBusy, buildMetrics(0L, "", 0L, modelLoadTimeMs, memBefore, "UNAVAILABLE", true, bufferSizeBytes, 0L, 0L, 1, AudioRecord.ERROR_INVALID_OPERATION, 0, 0, 0, 0, "", ""))
+                    failWithMetrics(DictationError.MicBusy, makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH))
                     return@launch
                 }
                 recorder = opened.first
                 audioSourceUsed = opened.second
                 fellBackToMic = opened.third
+                audioEffectsInfo = inspectAudioEffects(recorder.audioSessionId)
 
                 startWallMs = System.currentTimeMillis()
                 _state.update {
@@ -215,7 +265,8 @@ class AudioCaptureController(
                         isLoadingModel = false,
                         isRecording = true,
                         audioSourceName = audioSourceUsed,
-                        statusTextBn = "শুনছি..."
+                        gateState = SpeechGateState.LISTENING,
+                        statusTextBn = "কথার অপেক্ষায়..."
                     )
                 }
 
@@ -227,12 +278,14 @@ class AudioCaptureController(
                     }
                 }
 
-                val shortBuf = ShortArray(1600) // 100ms chunks at 16 kHz mono
-                val floatBuf = FloatArray(1600)
+                val chunkSamples = 800 // 50ms chunks at 16 kHz mono for responsive gating & endpointing
+                val shortBuf = ShortArray(chunkSamples)
+                val floatBuf = FloatArray(chunkSamples)
                 val committedBuilder = StringBuilder()
+                val committedTimings = mutableListOf<AsrWordTiming>()
                 val usedPartialStreaming = engine.modelInfo.value.supportsPartialStreaming
                 var deadZeroChunks = 0
-                var triedMidStreamFallback = fellBackToMic
+                var triedMidStreamFallback = fellBackToMic || sourcePreference == AudioSourcePreference.VOICE_RECOGNITION
 
                 while (isActive && !stopRequested) {
                     val readCount = recorder?.read(shortBuf, 0, shortBuf.size, AudioRecord.READ_BLOCKING) ?: -1
@@ -244,7 +297,7 @@ class AudioCaptureController(
                         // Detect dead-zero VOICE_RECOGNITION HAL bug and seamlessly swap to MIC
                         if (!triedMidStreamFallback && nonZero == 0) {
                             deadZeroChunks++
-                            if (deadZeroChunks >= 6) {
+                            if (deadZeroChunks >= 10) { // ~500ms of pure zeros
                                 triedMidStreamFallback = true
                                 val fallback = tryOpenAndStart(MediaRecorder.AudioSource.MIC, bufferSizeBytes)
                                 if (fallback != null) {
@@ -253,6 +306,7 @@ class AudioCaptureController(
                                     recorder = fallback
                                     audioSourceUsed = "MIC"
                                     fellBackToMic = true
+                                    audioEffectsInfo = inspectAudioEffects(fallback.audioSessionId)
                                     _state.update { it.copy(audioSourceName = "MIC") }
                                     continue
                                 }
@@ -262,44 +316,123 @@ class AudioCaptureController(
                         }
 
                         val stats = vad.analyzeFrame(floatBuf, readCount)
-                        val events = engine.pushAudioSamples(floatBuf, readCount)
-                        partialEvents += events.partialEventCount
-                        commitEvents += events.commitEventCount
-                        replaceEvents += events.replaceEventCount
-                        eouEvents += events.eouEventCount
-                        if (events.rawSnippet.isNotBlank()) lastRawSnippet = events.rawSnippet
+                        val frameDurationMs = (readCount * 1000L) / TinyAsrEngine.SAMPLE_RATE_HZ
+                        val gateDecision = gate.processFrame(stats, frameDurationMs)
 
-                        if (!events.replacementText.isNullOrBlank()) {
-                            committedBuilder.clear()
-                            committedBuilder.append(events.replacementText)
-                        } else if (!events.committedWordsText.isNullOrBlank()) {
-                            if (committedBuilder.isNotEmpty()) committedBuilder.append(' ')
-                            committedBuilder.append(events.committedWordsText)
+                        // Do NOT push pure silence into TinyASR before speech gate opens!
+                        if (!gateDecision.isGateOpen) {
+                            gate.pushPreRoll(floatBuf, readCount)
+                        } else {
+                            if (gateDecision.gateOpenedNow && !sessionStarted) {
+                                val sr = engine.startSession("bn")
+                                if (sr.isSuccess) {
+                                    sessionStarted = true
+                                    // Flush pre-roll chunks so start of first word isn't clipped
+                                    val preRoll = gate.drainPreRoll()
+                                    for (chunk in preRoll) {
+                                        if (audioSourceUsed == "MIC") gate.applyGentleNoiseGate(chunk, chunk.size)
+                                        val ev = engine.pushAudioSamples(chunk, chunk.size)
+                                        partialEvents += ev.partialEventCount
+                                        commitEvents += ev.commitEventCount
+                                        replaceEvents += ev.replaceEventCount
+                                        eouEvents += ev.eouEventCount
+                                        if (ev.rawSnippet.isNotBlank()) lastRawSnippet = ev.rawSnippet
+                                        if (!ev.replacementText.isNullOrBlank()) {
+                                            committedBuilder.clear()
+                                            committedBuilder.append(ev.replacementText)
+                                            committedTimings.clear()
+                                            committedTimings.addAll(ev.replacedWords)
+                                        } else if (!ev.committedWordsText.isNullOrBlank()) {
+                                            if (committedBuilder.isNotEmpty()) committedBuilder.append(' ')
+                                            committedBuilder.append(ev.committedWordsText)
+                                            committedTimings.addAll(ev.committedWords)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (sessionStarted) {
+                                val sendBuf = if (audioSourceUsed == "MIC") {
+                                    floatBuf.copyOf(readCount).also { gate.applyGentleNoiseGate(it, readCount) }
+                                } else floatBuf
+                                val events = engine.pushAudioSamples(sendBuf, readCount)
+                                partialEvents += events.partialEventCount
+                                commitEvents += events.commitEventCount
+                                replaceEvents += events.replaceEventCount
+                                eouEvents += events.eouEventCount
+                                if (events.rawSnippet.isNotBlank()) lastRawSnippet = events.rawSnippet
+
+                                if (!events.replacementText.isNullOrBlank()) {
+                                    committedBuilder.clear()
+                                    committedBuilder.append(events.replacementText)
+                                    committedTimings.clear()
+                                    committedTimings.addAll(events.replacedWords)
+                                } else if (!events.committedWordsText.isNullOrBlank()) {
+                                    if (committedBuilder.isNotEmpty()) committedBuilder.append(' ')
+                                    committedBuilder.append(events.committedWordsText)
+                                    committedTimings.addAll(events.committedWords)
+                                }
+
+                                val displayPartial = when {
+                                    !events.partialText.isNullOrBlank() ->
+                                        listOf(committedBuilder.toString().trim(), events.partialText)
+                                            .filter { it.isNotEmpty() }.joinToString(" ")
+                                    committedBuilder.isNotEmpty() -> committedBuilder.toString().trim()
+                                    else -> ""
+                                }
+
+                                _state.update { current ->
+                                    val nextBars = current.waveformBars.drop(1) + stats.level.coerceAtLeast(0.08f)
+                                    current.copy(
+                                        level = stats.level,
+                                        currentRms = stats.rms,
+                                        currentPeak = stats.peak,
+                                        currentDbfs = stats.dbfs,
+                                        currentVadScore = stats.vadScore,
+                                        noiseFloorRms = gateDecision.noiseFloorRms,
+                                        noiseFloorDbfs = gateDecision.noiseFloorDbfs,
+                                        currentSnrDb = gateDecision.snrDb,
+                                        gateState = gateDecision.state,
+                                        consecutiveSpeechFrames = gateDecision.consecutiveSpeechFrames,
+                                        validSpeechDurationMs = gateDecision.validSpeechDurationMs,
+                                        speechFrames = vad.getSpeechFrameCount(),
+                                        totalFrames = vad.getTotalFrameCount(),
+                                        partialEventCount = partialEvents,
+                                        commitEventCount = commitEvents,
+                                        waveformBars = nextBars,
+                                        statusTextBn = if (gateDecision.isSpeechFrame) "কথা শোনা যাচ্ছে..." else "শুনছি...",
+                                        partialText = if (usedPartialStreaming) displayPartial else ""
+                                    )
+                                }
+                            }
                         }
 
-                        val displayPartial = when {
-                            !events.partialText.isNullOrBlank() ->
-                                listOf(committedBuilder.toString().trim(), events.partialText)
-                                    .filter { it.isNotEmpty() }.joinToString(" ")
-                            committedBuilder.isNotEmpty() -> committedBuilder.toString().trim()
-                            else -> ""
+                        if (!gateDecision.isGateOpen) {
+                            _state.update { current ->
+                                val nextBars = current.waveformBars.drop(1) + stats.level.coerceAtLeast(0.08f)
+                                current.copy(
+                                    level = stats.level,
+                                    currentRms = stats.rms,
+                                    currentPeak = stats.peak,
+                                    currentDbfs = stats.dbfs,
+                                    currentVadScore = stats.vadScore,
+                                    noiseFloorRms = gateDecision.noiseFloorRms,
+                                    noiseFloorDbfs = gateDecision.noiseFloorDbfs,
+                                    currentSnrDb = gateDecision.snrDb,
+                                    gateState = gateDecision.state,
+                                    consecutiveSpeechFrames = gateDecision.consecutiveSpeechFrames,
+                                    validSpeechDurationMs = gateDecision.validSpeechDurationMs,
+                                    speechFrames = vad.getSpeechFrameCount(),
+                                    totalFrames = vad.getTotalFrameCount(),
+                                    waveformBars = nextBars,
+                                    statusTextBn = gateDecision.state.labelBn
+                                )
+                            }
                         }
 
-                        _state.update { current ->
-                            val nextBars = current.waveformBars.drop(1) + stats.level.coerceAtLeast(0.08f)
-                            current.copy(
-                                level = stats.level,
-                                currentRms = stats.rms,
-                                currentPeak = stats.peak,
-                                currentDbfs = stats.dbfs,
-                                currentVadScore = stats.vadScore,
-                                speechFrames = vad.getSpeechFrameCount(),
-                                totalFrames = vad.getTotalFrameCount(),
-                                partialEventCount = partialEvents,
-                                commitEventCount = commitEvents,
-                                waveformBars = nextBars,
-                                partialText = if (usedPartialStreaming) displayPartial else ""
-                            )
+                        if (gateDecision.shouldEndpointStop) {
+                            endpointRejectReason = gateDecision.stopReason
+                            break
                         }
                     } else if (readCount < 0) {
                         readErrors++
@@ -314,16 +447,29 @@ class AudioCaptureController(
                 }
 
                 recordingDurationMs = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
+
+                // 3. If speech gate NEVER opened, DO NOT call TinyASR finish — commit nothing!
+                if (!sessionStarted) {
+                    val reason = endpointRejectReason ?: gate.evaluatePreCommit().takeIf { it != SpeechRejectReason.NONE }
+                        ?: SpeechRejectReason.NO_SPEECH
+                    failWithMetrics(
+                        DictationError.RejectedNoise(reason, "Speech gate never opened (valid=${gate.getValidSpeechMs()}ms, snr=${String.format("%.1f", gate.getOverallSnrDb())}dB)"),
+                        makeMetrics(rejectReason = reason)
+                    )
+                    return@launch
+                }
+
                 _state.update {
                     it.copy(
                         isRecording = false,
                         isProcessing = true,
+                        gateState = SpeechGateState.FINISHING,
                         elapsedMs = recordingDurationMs,
                         statusTextBn = "প্রক্রিয়াকরণ হচ্ছে..."
                     )
                 }
 
-                // 3. ALWAYS finish TinyASR session — NEVER hard-discard based on local VAD!
+                // 4. Finish TinyASR session and ALWAYS free it cleanly
                 val recStartNs = System.nanoTime()
                 val finishResult = engine.finishSession()
                 recognitionTimeMs = ((System.nanoTime() - recStartNs) / 1_000_000L).coerceAtLeast(1L)
@@ -331,8 +477,7 @@ class AudioCaptureController(
                 if (finishResult.isFailure) {
                     val err = (finishResult.exceptionOrNull() as? TinyAsrEngine.EngineException)?.error
                         ?: DictationError.RecognitionFailed("Decode failed")
-                    val m = buildMetrics(recordingDurationMs, "", recognitionTimeMs, modelLoadTimeMs, memBefore, audioSourceUsed, fellBackToMic, bufferSizeBytes, totalSamplesRead, totalNonZeroSamples, readErrors, lastReadErr, partialEvents, commitEvents, replaceEvents, eouEvents, lastRawSnippet, finishRawSnippet)
-                    failWithMetrics(err, m)
+                    failWithMetrics(err, makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH))
                     return@launch
                 }
 
@@ -343,7 +488,12 @@ class AudioCaptureController(
                 eouEvents += finishEvents.eouEventCount
                 if (finishEvents.rawSnippet.isNotBlank()) finishRawSnippet = finishEvents.rawSnippet
 
-                val finalTranscript = when {
+                val allTimings = when {
+                    finishEvents.replacedWords.isNotEmpty() -> finishEvents.replacedWords
+                    else -> committedTimings + finishEvents.committedWords
+                }
+
+                val candidateTranscript = when {
                     !finishEvents.replacementText.isNullOrBlank() -> finishEvents.replacementText
                     else -> buildString {
                         append(committedBuilder.toString().trim())
@@ -355,68 +505,70 @@ class AudioCaptureController(
                     }.trim()
                 }
 
-                val metrics = buildMetrics(
-                    recordingDurationMs = recordingDurationMs,
-                    finalTranscript = finalTranscript,
-                    recognitionTimeMs = recognitionTimeMs,
-                    modelLoadTimeMs = modelLoadTimeMs,
-                    memBefore = memBefore,
-                    audioSourceUsed = audioSourceUsed,
-                    fellBackToMic = fellBackToMic,
-                    bufferSizeBytes = bufferSizeBytes,
-                    totalSamplesRead = totalSamplesRead,
-                    totalNonZeroSamples = totalNonZeroSamples,
-                    readErrors = readErrors,
-                    lastReadErr = lastReadErr,
-                    partialEvents = partialEvents,
-                    commitEvents = commitEvents,
-                    replaceEvents = replaceEvents,
-                    eouEvents = eouEvents,
-                    lastRawSnippet = lastRawSnippet,
-                    finishRawSnippet = finishRawSnippet
-                )
-
-                if (finalTranscript.isBlank()) {
-                    val err = if (totalSamplesRead == 0L || !vad.hasMeaningfulSignal()) {
-                        DictationError.EmptySpeech
+                if (candidateTranscript.isBlank()) {
+                    val preReason = gate.evaluatePreCommit()
+                    val err = if (preReason != SpeechRejectReason.NONE) {
+                        DictationError.RejectedNoise(preReason, "Empty transcript from weak audio")
                     } else {
                         DictationError.NoTranscriptWithAudio(vad.getPeak(), vad.getLastDbfs())
                     }
-                    failWithMetrics(err, metrics)
+                    failWithMetrics(err, makeMetrics(rejectReason = preReason))
                     return@launch
                 }
 
-                _state.update {
-                    it.copy(
-                        isRecording = false,
-                        isLoadingModel = false,
-                        isProcessing = false,
-                        showSuccessFlash = true,
-                        elapsedMs = recordingDurationMs,
-                        level = 0f,
-                        partialText = "",
-                        statusTextBn = "সম্পন্ন",
-                        lastError = null,
-                        lastMetrics = metrics
-                    )
-                }
-                onFinalTranscript(finalTranscript, metrics)
+                // 5. Post-ASR hallucination filter — stops "তাই।" / "তুমি" from noise/short bursts!
+                when (val decision = gate.evaluatePostAsr(candidateTranscript, partialEvents, allTimings)) {
+                    is CommitDecision.Reject -> {
+                        failWithMetrics(
+                            DictationError.RejectedNoise(decision.reason, decision.detail),
+                            makeMetrics(
+                                rejectReason = decision.reason,
+                                rejectedCandidate = candidateTranscript
+                            )
+                        )
+                        return@launch
+                    }
 
-                // Briefly show green success feedback, then return cleanly to idle
-                scope.launch(Dispatchers.Default) {
-                    delay(1200L)
-                    _state.update { s -> if (!s.isRecording && !s.isProcessing) s.copy(showSuccessFlash = false, statusTextBn = "") else s }
+                    CommitDecision.Accept -> {
+                        if (!commitEmitted.compareAndSet(false, true)) return@launch
+                        val metrics = makeMetrics(finalTranscript = candidateTranscript, rejectReason = SpeechRejectReason.NONE)
+                        _state.update {
+                            it.copy(
+                                isRecording = false,
+                                isLoadingModel = false,
+                                isProcessing = false,
+                                showSuccessFlash = true,
+                                gateState = SpeechGateState.FINISHING,
+                                elapsedMs = recordingDurationMs,
+                                level = 0f,
+                                partialText = "",
+                                statusTextBn = "সম্পন্ন",
+                                lastError = null,
+                                lastMetrics = metrics
+                            )
+                        }
+                        onFinalTranscript(candidateTranscript, metrics)
+
+                        scope.launch(Dispatchers.Default) {
+                            delay(1200L)
+                            _state.update { s ->
+                                if (!s.isRecording && !s.isProcessing) s.copy(showSuccessFlash = false, statusTextBn = "") else s
+                            }
+                        }
+                    }
                 }
             } catch (_: CancellationException) {
-                // Clean cancellation
+                if (sessionStarted) {
+                    runCatching { engine.finishSession() }
+                }
             } catch (_: SecurityException) {
-                failWithMetrics(DictationError.MicPermissionDenied, buildMetrics(recordingDurationMs, "", recognitionTimeMs, modelLoadTimeMs, memBefore, audioSourceUsed, fellBackToMic, bufferSizeBytes, totalSamplesRead, totalNonZeroSamples, readErrors, lastReadErr, partialEvents, commitEvents, replaceEvents, eouEvents, lastRawSnippet, finishRawSnippet))
+                failWithMetrics(DictationError.MicPermissionDenied, makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH))
             } catch (_: OutOfMemoryError) {
-                failWithMetrics(DictationError.LowMemory, buildMetrics(recordingDurationMs, "", recognitionTimeMs, modelLoadTimeMs, memBefore, audioSourceUsed, fellBackToMic, bufferSizeBytes, totalSamplesRead, totalNonZeroSamples, readErrors, lastReadErr, partialEvents, commitEvents, replaceEvents, eouEvents, lastRawSnippet, finishRawSnippet))
+                failWithMetrics(DictationError.LowMemory, makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH))
             } catch (t: Throwable) {
                 failWithMetrics(
                     DictationError.RecognitionFailed(t.message ?: "Unknown capture error"),
-                    buildMetrics(recordingDurationMs, "", recognitionTimeMs, modelLoadTimeMs, memBefore, audioSourceUsed, fellBackToMic, bufferSizeBytes, totalSamplesRead, totalNonZeroSamples, readErrors, lastReadErr, partialEvents, commitEvents, replaceEvents, eouEvents, lastRawSnippet, finishRawSnippet)
+                    makeMetrics(rejectReason = SpeechRejectReason.NO_SPEECH)
                 )
             } finally {
                 timerJob?.cancel()
@@ -427,12 +579,26 @@ class AudioCaptureController(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openBestAudioRecord(bufferSizeBytes: Int): Triple<AudioRecord, String, Boolean>? {
-        val voiceRec = tryOpenAndStart(MediaRecorder.AudioSource.VOICE_RECOGNITION, bufferSizeBytes)
-        if (voiceRec != null) return Triple(voiceRec, "VOICE_RECOGNITION", false)
-        val mic = tryOpenAndStart(MediaRecorder.AudioSource.MIC, bufferSizeBytes)
-        if (mic != null) return Triple(mic, "MIC", true)
-        return null
+    private fun openBestAudioRecord(
+        preference: AudioSourcePreference,
+        bufferSizeBytes: Int
+    ): Triple<AudioRecord, String, Boolean>? {
+        return when (preference) {
+            AudioSourcePreference.MIC -> {
+                tryOpenAndStart(MediaRecorder.AudioSource.MIC, bufferSizeBytes)
+                    ?.let { Triple(it, "MIC", false) }
+            }
+            AudioSourcePreference.VOICE_RECOGNITION -> {
+                tryOpenAndStart(MediaRecorder.AudioSource.VOICE_RECOGNITION, bufferSizeBytes)
+                    ?.let { Triple(it, "VOICE_RECOGNITION", false) }
+            }
+            AudioSourcePreference.AUTO -> {
+                tryOpenAndStart(MediaRecorder.AudioSource.VOICE_RECOGNITION, bufferSizeBytes)
+                    ?.let { return Triple(it, "VOICE_RECOGNITION", false) }
+                tryOpenAndStart(MediaRecorder.AudioSource.MIC, bufferSizeBytes)
+                    ?.let { Triple(it, "MIC", true) }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -458,6 +624,13 @@ class AudioCaptureController(
         }.getOrNull()
     }
 
+    private fun inspectAudioEffects(audioSessionId: Int): String {
+        val parts = mutableListOf<String>()
+        runCatching { if (NoiseSuppressor.isAvailable()) parts.add("NS-avail") }
+        runCatching { if (AcousticEchoCanceler.isAvailable()) parts.add("AEC-avail") }
+        return if (parts.isEmpty()) "none(session=$audioSessionId)" else parts.joinToString(",")
+    }
+
     private fun buildMetrics(
         recordingDurationMs: Long,
         finalTranscript: String,
@@ -466,11 +639,16 @@ class AudioCaptureController(
         memBefore: Float,
         audioSourceUsed: String,
         fellBackToMic: Boolean,
+        audioEffectsInfo: String,
         bufferSizeBytes: Int,
         totalSamplesRead: Long,
         totalNonZeroSamples: Long,
         readErrors: Int,
         lastReadErr: Int,
+        gate: SpeechGate,
+        strictness: VadStrictness,
+        rejectReason: SpeechRejectReason,
+        rejectedCandidate: String,
         partialEvents: Int,
         commitEvents: Int,
         replaceEvents: Int,
@@ -500,6 +678,19 @@ class AudioCaptureController(
             vadScore = vad.getLastVadScore(),
             speechFrames = vad.getSpeechFrameCount(),
             totalFrames = vad.getTotalFrameCount(),
+            noiseFloorRms = gate.getNoiseFloorRms(),
+            noiseFloorDbfs = gate.getNoiseFloorDbfs(),
+            speechRms = gate.getMeanSpeechRms(),
+            speechDbfs = gate.getSpeechDbfs(),
+            snrDb = gate.getOverallSnrDb(),
+            gateState = gate.state,
+            vadThreshold = strictness.minStartVadScore,
+            consecutiveSpeechFrames = gate.getMaxConsecutiveSpeechFrames(),
+            validSpeechDurationMs = gate.getValidSpeechMs(),
+            speechRatio = gate.getSpeechRatio(),
+            rejectReason = rejectReason,
+            rejectedCandidateText = rejectedCandidate,
+            audioEffectsInfo = audioEffectsInfo,
             partialEventCount = partialEvents,
             commitEventCount = commitEvents,
             replaceEventCount = replaceEvents,

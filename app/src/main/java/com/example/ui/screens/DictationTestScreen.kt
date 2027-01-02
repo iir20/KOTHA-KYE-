@@ -324,17 +324,17 @@ fun DictationTestScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = String.format("Source: %s · %.1fs", dictationState.audioSourceName, dictationState.elapsedMs / 1000f),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = String.format("%.1f dBFS · VAD %.2f", dictationState.currentDbfs, dictationState.currentVadScore),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = String.format("Source: %s · %s · %.1fs", dictationState.audioSourceName, dictationState.gateState.labelBn, dictationState.elapsedMs / 1000f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = String.format("%.1f dBFS · SNR %.1f dB · VAD %.2f", dictationState.currentDbfs, dictationState.currentSnrDb, dictationState.currentVadScore),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     }
 
                     // Error banner
@@ -426,17 +426,13 @@ fun DictationTestScreen(
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("রেকর্ডিং সময়", "${m.recordingDurationMs} ms", Modifier.weight(1f))
-                        MetricTile("রিকগনিশন সময়", "${m.recognitionTimeMs} ms", Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("মডেল লোড", "${m.modelLoadTimeMs} ms", Modifier.weight(1f))
-                        MetricTile("মেমোরি (RAM)", String.format("%.1f MB", m.approxMemoryMb), Modifier.weight(1f))
+                        MetricTile("রেকর্ডিং / রিকগনিশন", "${m.recordingDurationMs} / ${m.recognitionTimeMs} ms", Modifier.weight(1f))
+                        MetricTile("মডেল লোড / RAM", "${m.modelLoadTimeMs}ms · ${String.format("%.1f MB", m.approxMemoryMb)}", Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricTile(
-                            "Audio Source",
-                            m.audioSourceUsed + if (m.fellBackToMicSource) " (fallback)" else "",
+                            "Audio Source / Effects",
+                            m.audioSourceUsed + (if (m.fellBackToMicSource) " (fb)" else "") + " · ${m.audioEffectsInfo}",
                             Modifier.weight(1f)
                         )
                         MetricTile(
@@ -447,13 +443,37 @@ fun DictationTestScreen(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricTile(
-                            "RMS / Peak / dBFS",
-                            String.format("%.3f / %.3f / %.1f", m.maxRms, m.peakAmplitude, m.lastDbfs),
+                            "Noise Floor (RMS / dBFS)",
+                            String.format("%.4f / %.1f", m.noiseFloorRms, m.noiseFloorDbfs),
                             Modifier.weight(1f)
                         )
                         MetricTile(
-                            "VAD Speech Frames",
-                            "${m.speechFrames} / ${m.totalFrames}",
+                            "Speech (RMS / dBFS / SNR)",
+                            String.format("%.4f / %.1f / %.1f dB", m.speechRms, m.speechDbfs, m.snrDb),
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            "Gate State / Thresh",
+                            "${m.gateState} · VAD≥${String.format("%.2f", m.vadThreshold)}",
+                            Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            "Valid Speech / Consec",
+                            "${m.validSpeechDurationMs}ms · ${m.consecutiveSpeechFrames} fr (${String.format("%.0f%%", m.speechRatio * 100f)})",
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            "Reject Reason",
+                            m.rejectReason.name + if (m.rejectedCandidateText.isNotBlank()) " (blocked '${m.rejectedCandidateText}')" else "",
+                            Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            "Typing Latency",
+                            "key ${keyCommitLatencyUs}µs · sug ${suggestionLatencyMs}ms",
                             Modifier.weight(1f)
                         )
                     }
@@ -464,8 +484,8 @@ fun DictationTestScreen(
                             Modifier.weight(1f)
                         )
                         MetricTile(
-                            "Typing Latency",
-                            "key ${keyCommitLatencyUs}µs · sug ${suggestionLatencyMs}ms",
+                            "RMS / Peak / dBFS",
+                            String.format("%.4f / %.4f / %.1f", m.maxRms, m.peakAmplitude, m.lastDbfs),
                             Modifier.weight(1f)
                         )
                     }

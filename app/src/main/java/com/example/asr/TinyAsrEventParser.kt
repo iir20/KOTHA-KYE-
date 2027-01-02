@@ -3,10 +3,21 @@ package com.example.asr
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class AsrWordTiming(
+    val text: String,
+    val startSec: Float? = null,
+    val endSec: Float? = null
+) {
+    val durationSec: Float?
+        get() = if (startSec != null && endSec != null && endSec >= startSec) endSec - startSec else null
+}
+
 data class ParsedAsrEvents(
     val partialText: String? = null,
     val committedWordsText: String? = null,
     val replacementText: String? = null,
+    val committedWords: List<AsrWordTiming> = emptyList(),
+    val replacedWords: List<AsrWordTiming> = emptyList(),
     val partialEventCount: Int = 0,
     val commitEventCount: Int = 0,
     val replaceEventCount: Int = 0,
@@ -19,16 +30,7 @@ data class ParsedAsrEvents(
 
 /**
  * Pure Kotlin parser for official Telegram TinyASR C API JSON payloads.
- *
- * Official `include/tinyasr.h` returns a JSON array of event objects from
- * `tinyasr_session_push()` and `tinyasr_session_finish()`:
- * - `{"type":"commit","words":[{"text":"...","start":...,"end":...}]}`
- * - `{"type":"replace","words":[{"text":"..."}]}`
- * - `{"type":"partial","open":[...],"tail":[...]}`
- * - `{"type":"eou","at":3.1,"p":0.93}`
- *
- * Also supports legacy single-object payloads (`{"partial":"...","text":"..."}`)
- * for resilience across TinyASR versions.
+ * Extracts text AND optional word start/end timestamps for post-ASR silence rejection.
  */
 object TinyAsrEventParser {
 
@@ -36,14 +38,12 @@ object TinyAsrEventParser {
         val trimmed = rawJson?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed == "[]") return ParsedAsrEvents()
 
-        val snippet = trimmed.take(240)
+        val snippet = trimmed.take(280)
         return try {
-            if (trimmed.startsWith("[")) {
-                parseEventArray(JSONArray(trimmed), snippet)
-            } else if (trimmed.startsWith("{")) {
-                parseSingleObject(JSONObject(trimmed), snippet)
-            } else {
-                ParsedAsrEvents(rawSnippet = snippet)
+            when {
+                trimmed.startsWith("[") -> parseEventArray(JSONArray(trimmed), snippet)
+                trimmed.startsWith("{") -> parseSingleObject(JSONObject(trimmed), snippet)
+                else -> ParsedAsrEvents(rawSnippet = snippet)
             }
         } catch (_: Throwable) {
             ParsedAsrEvents(rawSnippet = snippet)
@@ -52,8 +52,10 @@ object TinyAsrEventParser {
 
     private fun parseEventArray(array: JSONArray, snippet: String): ParsedAsrEvents {
         val committedParts = mutableListOf<String>()
-        var latestPartial: String? = null
+        val committedTimings = mutableListOf<AsrWordTiming>()
         var latestReplace: String? = null
+        var replacedTimings: List<AsrWordTiming> = emptyList()
+        var latestPartial: String? = null
         var partialCount = 0
         var commitCount = 0
         var replaceCount = 0
@@ -65,23 +67,31 @@ object TinyAsrEventParser {
             when (type) {
                 "commit" -> {
                     commitCount++
-                    val text = extractWordsText(ev.optJSONArray("words"))
+                    val timings = extractWordTimings(ev.optJSONArray("words"))
+                    val text = joinWordTimings(timings)
                         .ifBlank { ev.optString("text").trim() }
-                    if (text.isNotEmpty()) committedParts.add(text)
+                    if (text.isNotEmpty()) {
+                        committedParts.add(text)
+                        if (timings.isNotEmpty()) committedTimings.addAll(timings)
+                    }
                 }
 
                 "replace" -> {
                     replaceCount++
-                    val text = extractWordsText(ev.optJSONArray("words"))
+                    val timings = extractWordTimings(ev.optJSONArray("words"))
+                    val text = joinWordTimings(timings)
                         .ifBlank { ev.optString("text").trim() }
-                    if (text.isNotEmpty()) latestReplace = text
+                    if (text.isNotEmpty()) {
+                        latestReplace = text
+                        replacedTimings = timings
+                    }
                 }
 
                 "partial" -> {
                     partialCount++
-                    val open = extractWordsText(ev.optJSONArray("open"))
-                    val tail = extractWordsText(ev.optJSONArray("tail"))
-                    val words = extractWordsText(ev.optJSONArray("words"))
+                    val open = joinWordTimings(extractWordTimings(ev.optJSONArray("open")))
+                    val tail = joinWordTimings(extractWordTimings(ev.optJSONArray("tail")))
+                    val words = joinWordTimings(extractWordTimings(ev.optJSONArray("words")))
                     val direct = ev.optString("text").trim()
                     val combined = listOf(open, tail).filter { it.isNotEmpty() }.joinToString(" ")
                         .ifBlank { words }
@@ -89,9 +99,7 @@ object TinyAsrEventParser {
                     if (combined.isNotEmpty()) latestPartial = combined
                 }
 
-                "eou" -> {
-                    eouCount++
-                }
+                "eou" -> eouCount++
 
                 else -> {
                     val fallback = ev.optString("text").trim()
@@ -104,6 +112,8 @@ object TinyAsrEventParser {
             partialText = latestPartial,
             committedWordsText = committedParts.joinToString(" ").trim().takeIf { it.isNotEmpty() },
             replacementText = latestReplace,
+            committedWords = committedTimings,
+            replacedWords = replacedTimings,
             partialEventCount = partialCount,
             commitEventCount = commitCount,
             replaceEventCount = replaceCount,
@@ -113,15 +123,10 @@ object TinyAsrEventParser {
     }
 
     private fun parseSingleObject(obj: JSONObject, snippet: String): ParsedAsrEvents {
-        // Handle {"events":[...]} wrapper if emitted by a newer build
         val nested = obj.optJSONArray("events")
-        if (nested != null) {
-            return parseEventArray(nested, snippet)
-        }
+        if (nested != null) return parseEventArray(nested, snippet)
         val type = obj.optString("type").lowercase()
-        if (type.isNotEmpty()) {
-            return parseEventArray(JSONArray().put(obj), snippet)
-        }
+        if (type.isNotEmpty()) return parseEventArray(JSONArray().put(obj), snippet)
         val partial = obj.optString("partial").trim().takeIf { it.isNotEmpty() }
         val committed = obj.optString("committed").trim()
             .ifBlank { obj.optString("text").trim() }
@@ -135,21 +140,37 @@ object TinyAsrEventParser {
         )
     }
 
-    private fun extractWordsText(words: JSONArray?): String {
-        if (words == null || words.length() == 0) return ""
-        val sb = StringBuilder()
+    private fun extractWordTimings(words: JSONArray?): List<AsrWordTiming> {
+        if (words == null || words.length() == 0) return emptyList()
+        val list = mutableListOf<AsrWordTiming>()
         for (i in 0 until words.length()) {
             val item = words.opt(i)
-            val token = when (item) {
-                is JSONObject -> item.optString("text").ifBlank { item.optString("word") }.trim()
-                is String -> item.trim()
-                else -> ""
+            when (item) {
+                is JSONObject -> {
+                    val token = item.optString("text").ifBlank { item.optString("word") }.trim()
+                    if (token.isNotEmpty()) {
+                        val start = if (item.has("start") && !item.isNull("start")) item.optDouble("start").toFloat() else null
+                        val end = if (item.has("end") && !item.isNull("end")) item.optDouble("end").toFloat() else null
+                        list.add(AsrWordTiming(token, start, end))
+                    }
+                }
+                is String -> {
+                    val token = item.trim()
+                    if (token.isNotEmpty()) list.add(AsrWordTiming(token))
+                }
             }
-            if (token.isEmpty()) continue
-            if (sb.isNotEmpty() && !startsWithClosingPunct(token)) {
+        }
+        return list
+    }
+
+    private fun joinWordTimings(timings: List<AsrWordTiming>): String {
+        if (timings.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (w in timings) {
+            if (sb.isNotEmpty() && !startsWithClosingPunct(w.text)) {
                 sb.append(' ')
             }
-            sb.append(token)
+            sb.append(w.text)
         }
         return sb.toString().trim()
     }

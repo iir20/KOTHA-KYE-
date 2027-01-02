@@ -37,8 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.asr.AudioSourcePreference
 import com.example.asr.TinyAsrModelInfo
+import com.example.asr.VadStrictness
 import com.example.data.AccentTheme
+import com.example.data.BanglaLayoutMode
 import com.example.data.EnglishWordMode
 import com.example.data.KeyboardHeight
 import com.example.data.KeyboardLanguage
@@ -54,6 +57,7 @@ fun SettingsScreen(
     modelInfo: TinyAsrModelInfo,
     backupFeedback: String?,
     onLanguageChange: (KeyboardLanguage) -> Unit,
+    onBanglaLayoutChange: (BanglaLayoutMode) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onAccentChange: (AccentTheme) -> Unit,
     onHighContrastChange: (Boolean) -> Unit,
@@ -62,6 +66,7 @@ fun SettingsScreen(
     onShowNumberRowChange: (Boolean) -> Unit,
     onKeyPreviewChange: (Boolean) -> Unit,
     onShowSuggestionsChange: (Boolean) -> Unit,
+    onAutoConvertBanglishChange: (Boolean) -> Unit,
     onAutoCapEnglishChange: (Boolean) -> Unit,
     onDoubleSpacePeriodChange: (Boolean) -> Unit,
     onVibrationChange: (Boolean) -> Unit,
@@ -70,6 +75,8 @@ fun SettingsScreen(
     onAutoPunctuationChange: (Boolean) -> Unit,
     onNumberFormatChange: (NumberFormatMode) -> Unit,
     onEnglishWordModeChange: (EnglishWordMode) -> Unit,
+    onAudioSourceChange: (AudioSourcePreference) -> Unit,
+    onVadStrictnessChange: (VadStrictness) -> Unit,
     onAccessibilityModeChange: (Boolean) -> Unit,
     onClipboardEnabledChange: (Boolean) -> Unit,
     onClipboardMaxItemsChange: (Int) -> Unit,
@@ -112,6 +119,16 @@ fun SettingsScreen(
                             onClick = { onLanguageChange(lang) },
                             label = { Text(lang.displayBn) },
                             modifier = Modifier.testTag("lang_chip_${lang.code}")
+                        )
+                    }
+                }
+                SectionDivider()
+                ChipSettingRow("বাংলা লেআউট", "Traditional Bangla or Avro-style Phonetic") {
+                    BanglaLayoutMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.banglaLayoutMode == mode,
+                            onClick = { onBanglaLayoutChange(mode) },
+                            label = { Text(mode.displayBn) }
                         )
                     }
                 }
@@ -196,10 +213,18 @@ fun SettingsScreen(
                 SectionDivider()
                 SwitchSettingRow(
                     titleBn = "শব্দ সাজেশন বার",
-                    subtitleEn = "Show local Bangla/Banglish suggestions above keyboard",
+                    subtitleEn = "Show 3-slot Gboard-style Bangla/Banglish suggestions",
                     checked = settings.showSuggestions,
                     testTag = "suggestions_switch",
                     onCheckedChange = onShowSuggestionsChange
+                )
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "স্পেসে অটো বাংলা রূপান্তর",
+                    subtitleEn = "Auto-convert high-confidence Banglish words (undo with Backspace)",
+                    checked = settings.autoConvertBanglishOnSpace,
+                    testTag = "autoconvert_banglish_switch",
+                    onCheckedChange = onAutoConvertBanglishChange
                 )
                 SectionDivider()
                 SwitchSettingRow(
@@ -287,6 +312,26 @@ fun SettingsScreen(
                     testTag = "autopunct_switch",
                     onCheckedChange = onAutoPunctuationChange
                 )
+                SectionDivider()
+                ChipSettingRow("মাইক্রোফোন সোর্স", "Test VOICE_RECOGNITION vs MIC on Nothing Phone") {
+                    AudioSourcePreference.entries.forEach { src ->
+                        FilterChip(
+                            selected = settings.audioSourcePreference == src,
+                            onClick = { onAudioSourceChange(src) },
+                            label = { Text(src.displayBn) }
+                        )
+                    }
+                }
+                SectionDivider()
+                ChipSettingRow("নীরবতা ফিল্টার (Speech Gate)", "Stricter ignores room/fan/breath noise") {
+                    VadStrictness.entries.forEach { strict ->
+                        FilterChip(
+                            selected = settings.vadStrictness == strict,
+                            onClick = { onVadStrictnessChange(strict) },
+                            label = { Text(strict.displayBn) }
+                        )
+                    }
+                }
                 SectionDivider()
                 ChipSettingRow("সংখ্যা ফরম্যাট", "How spoken Bangla numbers are written") {
                     NumberFormatMode.entries.forEach { mode ->

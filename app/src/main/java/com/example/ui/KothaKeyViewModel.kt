@@ -11,10 +11,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.asr.AudioCaptureController
+import com.example.asr.AudioSourcePreference
 import com.example.asr.DictationUiState
 import com.example.asr.ModelImportResult
 import com.example.asr.TinyAsrModelInfo
+import com.example.asr.VadStrictness
 import com.example.data.AccentTheme
+import com.example.data.BanglaLayoutMode
 import com.example.data.EnglishWordMode
 import com.example.data.KeyboardHeight
 import com.example.data.KeyboardLanguage
@@ -131,7 +134,11 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
         if (dictationState.value.isRecording) {
             audioController.stopDictation()
         } else {
-            audioController.startDictation { rawTranscript, _ ->
+            val s = settings.value
+            audioController.startDictation(
+                sourcePreference = s.audioSourcePreference,
+                vadStrictness = s.vadStrictness
+            ) { rawTranscript, _ ->
                 applyTestDictation(rawTranscript)
             }
         }
@@ -139,7 +146,11 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
 
     fun startTestDictationHold() {
         if (!dictationState.value.isRecording && !dictationState.value.isLoadingModel) {
-            audioController.startDictation { rawTranscript, _ ->
+            val s = settings.value
+            audioController.startDictation(
+                sourcePreference = s.audioSourcePreference,
+                vadStrictness = s.vadStrictness
+            ) { rawTranscript, _ ->
                 applyTestDictation(rawTranscript)
             }
         }
@@ -313,6 +324,7 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
 
     // Settings mutations
     fun setDefaultLanguage(v: KeyboardLanguage) = viewModelScope.launch { container.settingsRepository.setDefaultLanguage(v) }
+    fun setBanglaLayoutMode(v: BanglaLayoutMode) = viewModelScope.launch { container.settingsRepository.setBanglaLayoutMode(v) }
     fun setThemeMode(v: ThemeMode) = viewModelScope.launch { container.settingsRepository.setThemeMode(v) }
     fun setAccentTheme(v: AccentTheme) = viewModelScope.launch { container.settingsRepository.setAccentTheme(v) }
     fun setKeyboardHeight(v: KeyboardHeight) = viewModelScope.launch { container.settingsRepository.setKeyboardHeight(v) }
@@ -322,6 +334,7 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     fun setShowNumberRow(v: Boolean) = viewModelScope.launch { container.settingsRepository.setShowNumberRow(v) }
     fun setKeyPreviewEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setKeyPreviewEnabled(v) }
     fun setShowSuggestions(v: Boolean) = viewModelScope.launch { container.settingsRepository.setShowSuggestions(v) }
+    fun setAutoConvertBanglishOnSpace(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAutoConvertBanglishOnSpace(v) }
     fun setAutoCapitalizeEnglish(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAutoCapitalizeEnglish(v) }
     fun setDoubleSpacePeriod(v: Boolean) = viewModelScope.launch { container.settingsRepository.setDoubleSpacePeriod(v) }
     fun setAutoSpace(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAutoSpaceAfterDictation(v) }
@@ -329,6 +342,8 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     fun setHighContrastMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setHighContrastMode(v) }
     fun setNumberFormat(v: NumberFormatMode) = viewModelScope.launch { container.settingsRepository.setNumberFormatMode(v) }
     fun setEnglishWordMode(v: EnglishWordMode) = viewModelScope.launch { container.settingsRepository.setEnglishWordMode(v) }
+    fun setAudioSourcePreference(v: AudioSourcePreference) = viewModelScope.launch { container.settingsRepository.setAudioSourcePreference(v) }
+    fun setVadStrictness(v: VadStrictness) = viewModelScope.launch { container.settingsRepository.setVadStrictness(v) }
     fun setAccessibilityLargeMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAccessibilityLargeMode(v) }
     fun setClipboardEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setClipboardEnabled(v) }
     fun setClipboardMaxItems(v: Int) = viewModelScope.launch { container.settingsRepository.setClipboardMaxItems(v) }

@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.asr.AudioSourcePreference
+import com.example.asr.VadStrictness
 import com.example.data.db.DictionaryWord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,6 +24,7 @@ object LocalBackupManager {
 
         val s = JSONObject().apply {
             put("defaultLanguage", settings.defaultLanguage.name)
+            put("banglaLayoutMode", settings.banglaLayoutMode.name)
             put("themeMode", settings.themeMode.name)
             put("accentTheme", settings.accentTheme.name)
             put("keyboardHeight", settings.keyboardHeight.name)
@@ -31,6 +34,7 @@ object LocalBackupManager {
             put("showNumberRow", settings.showNumberRow)
             put("keyPreviewEnabled", settings.keyPreviewEnabled)
             put("showSuggestions", settings.showSuggestions)
+            put("autoConvertBanglishOnSpace", settings.autoConvertBanglishOnSpace)
             put("autoCapitalizeEnglish", settings.autoCapitalizeEnglish)
             put("doubleSpacePeriod", settings.doubleSpacePeriod)
             put("autoSpaceAfterDictation", settings.autoSpaceAfterDictation)
@@ -38,6 +42,8 @@ object LocalBackupManager {
             put("highContrastMode", settings.highContrastMode)
             put("numberFormatMode", settings.numberFormatMode.name)
             put("englishWordMode", settings.englishWordMode.name)
+            put("audioSourcePreference", settings.audioSourcePreference.name)
+            put("vadStrictness", settings.vadStrictness.name)
             put("accessibilityLargeMode", settings.accessibilityLargeMode)
             put("clipboardEnabled", settings.clipboardEnabled)
             put("clipboardMaxItems", settings.clipboardMaxItems)
@@ -77,6 +83,7 @@ object LocalBackupManager {
         val s = root.optJSONObject("settings") ?: JSONObject()
         val settings = KothaKeySettings(
             defaultLanguage = enumOr(s.optString("defaultLanguage"), KeyboardLanguage.BANGLA),
+            banglaLayoutMode = enumOr(s.optString("banglaLayoutMode"), BanglaLayoutMode.TRADITIONAL),
             themeMode = enumOr(s.optString("themeMode"), ThemeMode.SYSTEM),
             accentTheme = enumOr(s.optString("accentTheme"), AccentTheme.TEAL),
             keyboardHeight = enumOr(s.optString("keyboardHeight"), KeyboardHeight.MEDIUM),
@@ -86,6 +93,7 @@ object LocalBackupManager {
             showNumberRow = s.optBoolean("showNumberRow", false),
             keyPreviewEnabled = s.optBoolean("keyPreviewEnabled", true),
             showSuggestions = s.optBoolean("showSuggestions", true),
+            autoConvertBanglishOnSpace = s.optBoolean("autoConvertBanglishOnSpace", true),
             autoCapitalizeEnglish = s.optBoolean("autoCapitalizeEnglish", true),
             doubleSpacePeriod = s.optBoolean("doubleSpacePeriod", true),
             autoSpaceAfterDictation = s.optBoolean("autoSpaceAfterDictation", true),
@@ -93,6 +101,8 @@ object LocalBackupManager {
             highContrastMode = s.optBoolean("highContrastMode", false),
             numberFormatMode = enumOr(s.optString("numberFormatMode"), NumberFormatMode.BANGLA_DIGITS),
             englishWordMode = enumOr(s.optString("englishWordMode"), EnglishWordMode.KEEP_ENGLISH),
+            audioSourcePreference = enumOr(s.optString("audioSourcePreference"), AudioSourcePreference.AUTO),
+            vadStrictness = enumOr(s.optString("vadStrictness"), VadStrictness.BALANCED),
             accessibilityLargeMode = s.optBoolean("accessibilityLargeMode", false),
             clipboardEnabled = s.optBoolean("clipboardEnabled", true),
             clipboardMaxItems = s.optInt("clipboardMaxItems", 30).coerceIn(5, 100),

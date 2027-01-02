@@ -34,6 +34,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.asr.AudioCaptureController
+import com.example.data.BanglaLayoutMode
 import com.example.data.KeyboardLanguage
 import com.example.data.KothaKeyContainer
 import com.example.data.KothaKeySettings
@@ -41,8 +42,13 @@ import com.example.data.OneHandedMode
 import com.example.data.ThemeMode
 import com.example.data.db.ClipboardItem
 import com.example.data.db.DictionaryWord
+import com.example.text.BanglaGraphemeHelper
 import com.example.text.BanglaTextProcessor
+import com.example.text.BanglishTransliterator
 import com.example.text.ProcessedUtterance
+import com.example.text.SuggestionBarResult
+import com.example.text.SuggestionItem
+import com.example.text.SuggestionLanguageMode
 import com.example.ui.theme.KothaKeyTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,11 +66,12 @@ import kotlinx.coroutines.launch
 /**
  * Real Android InputMethodService for KothaKey.
  *
- * Performance & reliability design:
- * - InputConnection.commitText() runs synchronously FIRST before any async/DB work.
- * - Suggestions are debounced (35ms) and computed off-main-thread on Dispatchers.Default.
- * - Real local ClipboardManager listener + onStartInputView snapshot (password-safe).
- * - Shares the exact same AudioCaptureController pipeline as DictationTestScreen.
+ * - Synchronous InputConnection.commitText() FIRST for near-zero typing lag.
+ * - Off-main-thread debounced (25ms) 3-slot Gboard-style suggestion engine.
+ * - Cluster-safe Bangla Backspace & cursor stepping via BanglaGraphemeHelper.
+ * - High-confidence Banglish conversion / English contraction on Space, with instant Backspace undo!
+ * - Per-app language memory & strict password field protection (no suggestions/learning/clipboard).
+ * - Strict SpeechGate silence rejection with configurable audio source & strictness.
  */
 @OptIn(FlowPreview::class)
 class KothaKeyImeService : InputMethodService(),
@@ -86,6 +93,10 @@ class KothaKeyImeService : InputMethodService(),
     private var systemClipboard: ClipboardManager? = null
 
     private var activeLanguage by mutableStateOf(KeyboardLanguage.BANGLA)
+    private var activeAppPackage: String? = null
+    private val perAppLanguageMemory = mutableMapOf<String, KeyboardLanguage>()
+    private val userPreferredConversions = mutableMapOf<String, String>()
+
     private var isShifted by mutableStateOf(false)
     private var isSymbolsMode by mutableStateOf(false)
     private var isPasswordField by mutableStateOf(false)
@@ -96,12 +107,17 @@ class KothaKeyImeService : InputMethodService(),
     private var lastSpaceTapMs = 0L
     private var lastSavedClipText: String? = null
 
+    // Tracks immediate undo target after auto-conversion on Space
+    private data class PendingUndo(val originalWord: String, val committedText: String)
+    private var pendingUndo: PendingUndo? = null
+
     private var cachedSettings by mutableStateOf(KothaKeySettings())
     private var cachedDictionary by mutableStateOf<List<DictionaryWord>>(emptyList())
     private var cachedClipboardItems by mutableStateOf<List<ClipboardItem>>(emptyList())
-    private var suggestions by mutableStateOf<List<String>>(emptyList())
+    private var suggestionBar by mutableStateOf(SuggestionBarResult(emptyList()))
 
     private val currentWordFlow = MutableStateFlow("")
+    private val previousWordFlow = MutableStateFlow("")
     private val languageFlow = MutableStateFlow(KeyboardLanguage.BANGLA)
     private val dictionaryFlow = MutableStateFlow<List<DictionaryWord>>(emptyList())
     private val settingsFlow = MutableStateFlow(KothaKeySettings())
@@ -142,34 +158,44 @@ class KothaKeyImeService : InputMethodService(),
             }
         }
 
-        // Debounced off-main-thread suggestion pipeline (cancels stale jobs automatically)
+        // Fast off-main-thread 3-slot suggestion pipeline
         serviceScope.launch {
             combine(
-                currentWordFlow.debounce(35L),
+                currentWordFlow.debounce(25L),
+                previousWordFlow,
                 languageFlow,
                 dictionaryFlow,
                 settingsFlow
-            ) { word, lang, dict, settings ->
-                Quad(word, lang, dict, settings)
+            ) { word, prevWord, lang, dict, settings ->
+                SuggestionInput(word, prevWord, lang, dict, settings)
             }
-                .map { (word, lang, dict, settings) ->
-                    if (isPasswordField || !settings.showSuggestions) {
-                        emptyList()
+                .map { input ->
+                    if (isPasswordField || !input.settings.showSuggestions) {
+                        SuggestionBarResult(emptyList())
                     } else {
                         val t0 = System.nanoTime()
-                        val list = BanglaTextProcessor.getSuggestions(
-                            currentWord = word,
-                            isBanglishMode = lang == KeyboardLanguage.BANGLISH,
-                            dictionaryWords = dict,
-                            lastDictatedSentence = settings.lastDictatedSentence
+                        val mode = when {
+                            input.lang == KeyboardLanguage.BANGLISH -> SuggestionLanguageMode.BANGLISH
+                            input.lang == KeyboardLanguage.BANGLA && input.settings.banglaLayoutMode == BanglaLayoutMode.PHONETIC ->
+                                SuggestionLanguageMode.BANGLISH
+                            input.lang == KeyboardLanguage.BANGLA -> SuggestionLanguageMode.BANGLA
+                            else -> SuggestionLanguageMode.ENGLISH
+                        }
+                        val bar = BanglishTransliterator.buildSuggestionBar(
+                            currentWord = input.word,
+                            previousWord = input.prevWord,
+                            mode = mode,
+                            dictionaryWords = input.dict,
+                            userPreferredConversions = userPreferredConversions,
+                            autoConvertBanglish = input.settings.autoConvertBanglishOnSpace
                         )
                         container.lastSuggestionLatencyMs = (System.nanoTime() - t0) / 1_000_000L
-                        list
+                        bar
                     }
                 }
                 .flowOn(Dispatchers.Default)
                 .collectLatest { computed ->
-                    suggestions = computed
+                    suggestionBar = computed
                 }
         }
     }
@@ -207,7 +233,7 @@ class KothaKeyImeService : InputMethodService(),
                         isPasswordField = isPasswordField,
                         enterActionType = enterActionType,
                         activePanel = activePanel,
-                        suggestions = suggestions,
+                        suggestionBar = suggestionBar,
                         clipboardItems = cachedClipboardItems,
                         dictationState = dictationState,
                         showClearConfirm = showClearConfirm,
@@ -229,11 +255,15 @@ class KothaKeyImeService : InputMethodService(),
                             isSymbolsMode = false
                             activePanel = KeyboardPanel.KEYS
                             activeLanguage = activeLanguage.next()
+                            activeAppPackage?.let { pkg ->
+                                if (!isPasswordField) perAppLanguageMemory[pkg] = activeLanguage
+                            }
                             languageFlow.value = activeLanguage
+                            pendingUndo = null
                             updateWordBuffer("")
                             updateAutoCapitalize()
                         },
-                        onSuggestionClick = { suggestion -> handleSuggestionInsert(suggestion) },
+                        onSuggestionClick = { item -> handleSuggestionInsert(item) },
                         onToggleSuggestions = {
                             playFeedback()
                             serviceScope.launch {
@@ -242,15 +272,14 @@ class KothaKeyImeService : InputMethodService(),
                         },
                         onPanelChange = { panel ->
                             playFeedback()
-                            if (panel == KeyboardPanel.CLIPBOARD) {
-                                captureCurrentClipboardIfAllowed()
-                            }
+                            if (panel == KeyboardPanel.CLIPBOARD) captureCurrentClipboardIfAllowed()
                             activePanel = panel
                         },
                         onPasteClip = { text ->
                             playFeedback()
                             val ic = currentInputConnection ?: return@KothaKeyKeyboardView
                             ic.commitText(text, 1)
+                            pendingUndo = null
                             activePanel = KeyboardPanel.KEYS
                         },
                         onToggleClipPin = { item ->
@@ -277,6 +306,7 @@ class KothaKeyImeService : InputMethodService(),
                             playFeedback()
                             val ic = currentInputConnection ?: return@KothaKeyKeyboardView
                             ic.commitText(emoji, 1)
+                            pendingUndo = null
                             serviceScope.launch(Dispatchers.IO) {
                                 container.settingsRepository.recordRecentEmoji(emoji)
                             }
@@ -297,9 +327,7 @@ class KothaKeyImeService : InputMethodService(),
                         onSwapOneHanded = {
                             val next = if (cachedSettings.oneHandedMode == OneHandedMode.LEFT) {
                                 OneHandedMode.RIGHT
-                            } else {
-                                OneHandedMode.LEFT
-                            }
+                            } else OneHandedMode.LEFT
                             serviceScope.launch {
                                 container.settingsRepository.setOneHandedMode(next)
                             }
@@ -321,15 +349,19 @@ class KothaKeyImeService : InputMethodService(),
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
+        isPasswordField = isPasswordInput(info)
+        activeAppPackage = info?.packageName
         if (!restarting) {
-            activeLanguage = cachedSettings.defaultLanguage
+            val remembered = if (!isPasswordField) activeAppPackage?.let { perAppLanguageMemory[it] } else null
+            activeLanguage = remembered ?: cachedSettings.defaultLanguage
             languageFlow.value = activeLanguage
             isSymbolsMode = false
             activePanel = KeyboardPanel.KEYS
         }
-        isPasswordField = isPasswordInput(info)
         enterActionType = resolveEnterAction(info)
+        pendingUndo = null
         updateWordBuffer("")
+        previousWordFlow.value = ""
         showClearConfirm = false
         latestDictatedSpanLength = 0
         audioController.clearError()
@@ -368,38 +400,71 @@ class KothaKeyImeService : InputMethodService(),
         val t0 = System.nanoTime()
         val ic = currentInputConnection ?: return
 
-        // Double-space -> sentence period (. or ।) when enabled
-        if (text == " " && cachedSettings.doubleSpacePeriod) {
-            val now = System.currentTimeMillis()
-            if (now - lastSpaceTapMs in 1..380) {
-                val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-                if (before.endsWith(" ") && before.length >= 2 && before[before.length - 2].isLetterOrDigit()) {
-                    val punct = if (activeLanguage == KeyboardLanguage.BANGLA) "। " else ". "
-                    ic.deleteSurroundingText(1, 0)
-                    ic.commitText(punct, 1)
-                    lastSpaceTapMs = 0L
-                    updateWordBuffer("")
-                    updateAutoCapitalize()
-                    container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
-                    playFeedback()
-                    return
+        // Handle Spacebar: double-space period OR high-confidence Banglish/contraction auto-accept
+        if (text == " ") {
+            pendingUndo = null
+            if (cachedSettings.doubleSpacePeriod) {
+                val now = System.currentTimeMillis()
+                if (now - lastSpaceTapMs in 1..380) {
+                    val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+                    if (before.endsWith(" ") && before.length >= 2 && before[before.length - 2].isLetterOrDigit()) {
+                        val punct = if (activeLanguage == KeyboardLanguage.BANGLA) "। " else ". "
+                        ic.deleteSurroundingText(1, 0)
+                        ic.commitText(punct, 1)
+                        lastSpaceTapMs = 0L
+                        updateWordBuffer("")
+                        updateAutoCapitalize()
+                        container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
+                        playFeedback()
+                        return
+                    }
                 }
+                lastSpaceTapMs = now
             }
-            lastSpaceTapMs = now
+
+            // High-confidence Banglish → Bangla OR English contraction auto-accept on Space
+            val typed = currentWordFlow.value
+            val candidate = suggestionBar.autoAcceptCandidate
+            if (!isPasswordField && typed.isNotEmpty() && candidate != null && candidate != typed) {
+                ic.deleteSurroundingText(typed.length, 0)
+                val replacement = "$candidate "
+                ic.commitText(replacement, 1)
+                pendingUndo = PendingUndo(originalWord = typed, committedText = replacement)
+                previousWordFlow.value = candidate
+                updateWordBuffer("")
+                container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
+                playFeedback()
+                updateAutoCapitalize()
+                return
+            }
         } else {
             lastSpaceTapMs = 0L
+            pendingUndo = null
         }
 
-        // 1. Commit text IMMEDIATELY before any secondary state/haptic work
+        // Auto-space after sentence punctuation when user starts typing a letter
+        val isPunct = text == "।" || text == "," || text == "." || text == "?" || text == "!"
+        if (!isPunct && text != " " && text != "\n" && !isPasswordField) {
+            val prevChar = ic.getTextBeforeCursor(1, 0)?.firstOrNull()
+            if (prevChar != null && (prevChar == '।' || prevChar == '?' || prevChar == '!' || prevChar == ',')) {
+                ic.commitText(" $text", 1)
+                previousWordFlow.value = ""
+                updateWordBuffer(text)
+                container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
+                playFeedback()
+                return
+            }
+        }
+
+        // Synchronous commit FIRST for near-zero typing latency
         ic.commitText(text, 1)
         container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
         latestDictatedSpanLength = 0
-
-        // 2. Non-blocking feedback & lightweight word buffer update
         playFeedback()
-        val isBoundary = text == " " || text == "\n" || text == "।" || text == "," ||
-            text == "." || text == "?" || text == "!"
+
+        val isBoundary = text == " " || text == "\n" || isPunct
         if (isBoundary) {
+            if (currentWordFlow.value.isNotEmpty()) previousWordFlow.value = currentWordFlow.value
             updateWordBuffer("")
         } else {
             updateWordBuffer(currentWordFlow.value + text)
@@ -418,7 +483,6 @@ class KothaKeyImeService : InputMethodService(),
 
     private fun updateAutoCapitalize() {
         if (activeLanguage != KeyboardLanguage.ENGLISH || !cachedSettings.autoCapitalizeEnglish || isPasswordField) {
-            if (activeLanguage != KeyboardLanguage.BANGLA && !isShifted) return
             return
         }
         val ic = currentInputConnection ?: return
@@ -433,44 +497,81 @@ class KothaKeyImeService : InputMethodService(),
         }
     }
 
-    private fun handleSuggestionInsert(suggestion: String) {
+    private fun handleSuggestionInsert(item: SuggestionItem) {
         playFeedback()
         val ic = currentInputConnection ?: return
         val cur = currentWordFlow.value
+        pendingUndo = null
+
         if (cur.isNotEmpty()) {
             ic.deleteSurroundingText(cur.length, 0)
+            if (!isPasswordField && activeLanguage != KeyboardLanguage.ENGLISH) {
+                userPreferredConversions[cur.lowercase()] = item.text
+            }
         }
-        ic.commitText("$suggestion ", 1)
+        ic.commitText("${item.text} ", 1)
+        previousWordFlow.value = item.text
         updateWordBuffer("")
-        serviceScope.launch(Dispatchers.IO) {
-            container.dictionaryRepository.recordUsage(suggestion)
+        if (!isPasswordField) {
+            serviceScope.launch(Dispatchers.IO) {
+                container.dictionaryRepository.recordUsage(item.text)
+            }
         }
     }
 
     private fun handleBackspace() {
         val t0 = System.nanoTime()
         val ic = currentInputConnection ?: return
+
+        // 1. Instant Undo Autocorrect if tapping backspace immediately after Space auto-conversion!
+        val undo = pendingUndo
+        if (undo != null) {
+            val before = ic.getTextBeforeCursor(undo.committedText.length, 0)?.toString().orEmpty()
+            if (before == undo.committedText) {
+                ic.deleteSurroundingText(undo.committedText.length, 0)
+                ic.commitText(undo.originalWord, 1)
+                updateWordBuffer(undo.originalWord)
+                // Remember user rejected auto-conversion for this word during session
+                if (!isPasswordField) {
+                    userPreferredConversions[undo.originalWord.lowercase()] = undo.originalWord
+                }
+                pendingUndo = null
+                container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
+                playFeedback()
+                return
+            }
+            pendingUndo = null
+        }
+
+        // 2. Delete selection or clean Bangla/Emoji grapheme cluster
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
         } else {
-            ic.deleteSurroundingText(1, 0)
+            val before = ic.getTextBeforeCursor(16, 0)?.toString().orEmpty()
+            val dropLen = BanglaGraphemeHelper.lastClusterLength(before).coerceAtLeast(1)
+            ic.deleteSurroundingText(dropLen, 0)
+            val cur = currentWordFlow.value
+            if (cur.isNotEmpty()) {
+                val wordDrop = BanglaGraphemeHelper.lastClusterLength(cur).coerceAtMost(cur.length)
+                updateWordBuffer(cur.dropLast(wordDrop))
+            }
         }
         container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
         playFeedback()
-        val cur = currentWordFlow.value
-        if (cur.isNotEmpty()) updateWordBuffer(cur.dropLast(1))
         if (latestDictatedSpanLength > 0) latestDictatedSpanLength--
     }
 
     private fun handleDeleteWordGesture() {
         playFeedback()
+        pendingUndo = null
         val ic = currentInputConnection ?: return
         deleteLastWord(ic)
         updateWordBuffer("")
     }
 
     private fun handleCursorMove(direction: Int) {
+        pendingUndo = null
         val ic = currentInputConnection ?: return
         val keyCode = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
@@ -479,6 +580,7 @@ class KothaKeyImeService : InputMethodService(),
 
     private fun handleEnter() {
         playFeedback()
+        pendingUndo = null
         val ic = currentInputConnection ?: return
         when (enterActionType) {
             EnterActionType.SEND -> ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
@@ -487,6 +589,7 @@ class KothaKeyImeService : InputMethodService(),
             EnterActionType.NEXT -> ic.performEditorAction(EditorInfo.IME_ACTION_NEXT)
             EnterActionType.NEWLINE -> ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
         }
+        previousWordFlow.value = ""
         updateWordBuffer("")
         if (enterActionType == EnterActionType.NEWLINE && activeLanguage == KeyboardLanguage.ENGLISH) {
             isShifted = cachedSettings.autoCapitalizeEnglish
@@ -499,11 +602,7 @@ class KothaKeyImeService : InputMethodService(),
             audioController.setPasswordDisabledError()
             return
         }
-        if (audioController.state.value.isRecording) {
-            stopDictationIfRunning()
-        } else {
-            startDictationIfAllowed()
-        }
+        if (audioController.state.value.isRecording) stopDictationIfRunning() else startDictationIfAllowed()
     }
 
     private fun startDictationIfAllowed() {
@@ -511,7 +610,10 @@ class KothaKeyImeService : InputMethodService(),
             audioController.setPasswordDisabledError()
             return
         }
-        audioController.startDictation { rawTranscript, _ ->
+        audioController.startDictation(
+            sourcePreference = cachedSettings.audioSourcePreference,
+            vadStrictness = cachedSettings.vadStrictness
+        ) { rawTranscript, _ ->
             serviceScope.launch(Dispatchers.Main.immediate) {
                 applyProcessedDictation(rawTranscript)
             }
@@ -548,9 +650,7 @@ class KothaKeyImeService : InputMethodService(),
             ProcessedUtterance.DeleteLastWord -> deleteLastWord(ic)
             ProcessedUtterance.DeleteLastLine -> deleteLastLine(ic)
             ProcessedUtterance.RequestClearConfirmation -> {
-                if (latestDictatedSpanLength > 0) {
-                    showClearConfirm = true
-                }
+                if (latestDictatedSpanLength > 0) showClearConfirm = true
             }
 
             ProcessedUtterance.Empty -> Unit
@@ -631,9 +731,7 @@ class KothaKeyImeService : InputMethodService(),
     }
 
     private fun playFeedback() {
-        if (cachedSettings.vibrationEnabled) {
-            vibrateKey()
-        }
+        if (cachedSettings.vibrationEnabled) vibrateKey()
         if (cachedSettings.soundEnabled) {
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             am?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD)
@@ -658,5 +756,11 @@ class KothaKeyImeService : InputMethodService(),
         }
     }
 
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class SuggestionInput(
+        val word: String,
+        val prevWord: String,
+        val lang: KeyboardLanguage,
+        val dict: List<DictionaryWord>,
+        val settings: KothaKeySettings
+    )
 }

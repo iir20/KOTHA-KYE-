@@ -13,6 +13,8 @@ data class KeySpec(
 
 /**
  * Precomputed immutable keyboard layouts so zero allocations occur during key press/draw.
+ * Includes rich long-press alternates for Bangla matras, conjuncts (ক্ষ, জ্ঞ, ঞ্চ, স্ত্র, র্ক, র্য),
+ * nukta letters (ড়, ঢ়, য়), chandrabindu/anusvara/visarga/khanda ta, and numerals.
  */
 object KeyboardLayouts {
 
@@ -33,49 +35,49 @@ object KeyboardLayouts {
             KeySpec("ৈ", alternates = listOf("ঐ")),
             KeySpec("ো", alternates = listOf("ও")),
             KeySpec("ৌ", alternates = listOf("ঔ")),
-            KeySpec("্", alternates = listOf("ঁ", "ং", "ঃ"))
+            KeySpec("্", alternates = listOf("ঁ", "ং", "ঃ", "ৃ"))
         ),
         listOf(
-            KeySpec("ক", alternates = listOf("ক্ষ", "ক্ট", "ক্র")),
+            KeySpec("ক", alternates = listOf("ক্ষ", "ক্ট", "ক্র", "র্ক")),
             KeySpec("খ"),
-            KeySpec("গ", alternates = listOf("গ্র", "জ্ঞ")),
+            KeySpec("গ", alternates = listOf("গ্র", "জ্ঞ", "গ্ন")),
             KeySpec("ঘ"),
-            KeySpec("চ", alternates = listOf("চ্ছ", "চ্চ")),
+            KeySpec("চ", alternates = listOf("চ্ছ", "চ্চ", "ঞ্চ")),
             KeySpec("ছ"),
             KeySpec("জ", alternates = listOf("জ্ঞ", "জ্জ")),
             KeySpec("ঝ"),
-            KeySpec("ট", alternates = listOf("ট্ট")),
+            KeySpec("ট", alternates = listOf("ট্ট", "ট্র")),
             KeySpec("ঠ")
         ),
         listOf(
-            KeySpec("ড", alternates = listOf("ড়")),
+            KeySpec("ড", alternates = listOf("ড়", "ড্ড")),
             KeySpec("ঢ", alternates = listOf("ঢ়")),
-            KeySpec("ণ"),
-            KeySpec("ত", alternates = listOf("ৎ", "ত্র", "ত্ত")),
+            KeySpec("ণ", alternates = listOf("ণ্ট", "ণ্ড", "ঞ্চ")),
+            KeySpec("ত", alternates = listOf("ৎ", "ত্র", "ত্ত", "স্ত")),
             KeySpec("থ"),
-            KeySpec("দ", alternates = listOf("দ্ধ", "দ্র")),
+            KeySpec("দ", alternates = listOf("দ্ধ", "দ্র", "ন্দ")),
             KeySpec("ধ"),
-            KeySpec("ন", alternates = listOf("ন্ত", "ন্ধ", "ন্ন")),
-            KeySpec("প", alternates = listOf("প্র")),
+            KeySpec("ন", alternates = listOf("ন্ত", "ন্ধ", "ন্ন", "ঞ্চ")),
+            KeySpec("প", alternates = listOf("প্র", "প্ত", "প্ল")),
             KeySpec("ফ")
         ),
         listOf(
-            KeySpec("ব", alternates = listOf("ব্র", "ব্ব")),
+            KeySpec("ব", alternates = listOf("ব্র", "ব্ব", "ব্দ")),
             KeySpec("ভ"),
-            KeySpec("ম", alternates = listOf("ম্ব", "ম্ম")),
-            KeySpec("য", alternates = listOf("য়", "্য")),
-            KeySpec("র", alternates = listOf("্র", "র্")),
-            KeySpec("ল", alternates = listOf("ল্ল")),
-            KeySpec("শ", alternates = listOf("ষ", "শ্র")),
-            KeySpec("স", alternates = listOf("স্ত", "স্প", "স্ব"))
+            KeySpec("ম", alternates = listOf("ম্ব", "ম্ম", "ম্প")),
+            KeySpec("য", alternates = listOf("য়", "্য", "র্য")),
+            KeySpec("র", alternates = listOf("্র", "র্", "র্ক", "র্য")),
+            KeySpec("ল", alternates = listOf("ল্ল", "ল্প")),
+            KeySpec("শ", alternates = listOf("ষ", "শ্র", "শ্ব")),
+            KeySpec("স", alternates = listOf("স্ত", "স্ত্র", "স্প", "স্ব"))
         )
     )
 
     val banglaShiftedRows: List<List<KeySpec>> = listOf(
         listOf("অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও").map { KeySpec(it) },
         listOf("ঔ", "ঙ", "ঞ", "ষ", "ড়", "ঢ়", "য়", "ৎ", "ং", "ঃ").map { KeySpec(it) },
-        listOf("ঁ", "ৃ", "্", "্য", "্র", "র্", "ক্ষ", "জ্ঞ", "ত্র", "শ্র").map { KeySpec(it) },
-        listOf("হ", "।", ",", "?", "!", "৳", "'", "\"").map { KeySpec(it) }
+        listOf("ঁ", "ৃ", "্", "্য", "্র", "র্", "ক্ষ", "জ্ঞ", "ঞ্চ", "স্ত্র").map { KeySpec(it) },
+        listOf("হ", "র্ক", "র্য", "।", ",", "?", "!", "৳").map { KeySpec(it) }
     )
 
     val englishLowerRows: List<List<KeySpec>> = listOf(
@@ -110,8 +112,8 @@ object KeyboardLayouts {
         KeySpec("ঁ", isSpecial = true),
         KeySpec("ং", isSpecial = true),
         KeySpec("ৎ", isSpecial = true),
-        KeySpec(",", isSpecial = true),
-        KeySpec("?", isSpecial = true)
+        KeySpec("য়", isSpecial = true, alternates = listOf("ড়", "ঢ়")),
+        KeySpec("?", isSpecial = true, alternates = listOf(",", "!", "৳"))
     )
 
     val banglaSymbolsRows: List<List<KeySpec>> = listOf(

@@ -53,7 +53,7 @@ object BanglaTextProcessor {
         "পুরোটা মুছে ফেলো"
     )
 
-    // Spoken common Bangla number words (0..20, tens, hundred, thousand)
+    // Spoken common Bangla number words (0..20, tens, hundred)
     private val numberWordMap: List<Pair<String, Int>> = listOf(
         "শূন্য" to 0, "এক" to 1, "দুই" to 2, "তিন" to 3, "চার" to 4,
         "পাঁচ" to 5, "পাঁচটা" to 5, "ছয়" to 6, "ছয়" to 6, "সাত" to 7,
@@ -131,23 +131,17 @@ object BanglaTextProcessor {
 
         var text = trimmed
 
-        // 1. Replace inline punctuation commands if enabled
         if (autoPunctuation) {
             for ((phrase, symbol) in punctuationCommands) {
                 text = text.replace(phrase, symbol)
             }
-            // Tidy spacing before punctuation marks
             text = text.replace(Regex("\\s+([,।?!])"), "$1")
             text = text.replace(Regex(" *\\n *"), "\n")
         }
 
-        // 2. Number formatting
         text = applyNumberFormatting(text, numberFormatMode)
-
-        // 3. Mixed Bangla-English handling
         text = applyEnglishWordMode(text, englishWordMode)
 
-        // 4. Dictionary canonicalization (exact shortcut or case-insensitive match)
         val matched = mutableListOf<String>()
         if (dictionaryWords.isNotEmpty()) {
             for (entry in dictionaryWords) {
@@ -163,7 +157,6 @@ object BanglaTextProcessor {
             }
         }
 
-        // 5. Collapse accidental double spaces (preserving newlines)
         text = text.replace(Regex("[^\\S\\r\\n]{2,}"), " ").trim()
         if (text.isEmpty()) return ProcessedUtterance.Empty
 
@@ -240,11 +233,7 @@ object BanglaTextProcessor {
             .replace(Regex("\\s+"), " ")
     }
 
-    /**
-     * Computes deterministic suggestions for the strip above the keyboard:
-     * 1) Dictionary matches by prefix or Banglish shortcut
-     * 2) Common Banglish -> Bangla conversions when typing in Banglish mode
-     */
+    /** Backwards-compatible wrapper used by existing unit tests. */
     fun getSuggestions(
         currentWord: String,
         isBanglishMode: Boolean,
@@ -255,104 +244,34 @@ object BanglaTextProcessor {
         val query = currentWord.trim()
         if (query.isEmpty()) {
             val defaults = mutableListOf<String>()
-            if (lastDictatedSentence.isNotBlank()) {
-                defaults.add(lastDictatedSentence.trim())
-            }
+            if (lastDictatedSentence.isNotBlank()) defaults.add(lastDictatedSentence.trim())
             defaults.addAll(dictionaryWords.take(4).map { it.word })
             return defaults.distinct().take(limit)
         }
-
-        val lower = query.lowercase()
-        val results = mutableListOf<String>()
-
-        // Exact shortcut match first
-        dictionaryWords
-            .filter { it.shortcut.isNotBlank() && it.shortcut.startsWith(lower) }
-            .forEach { results.add(it.word) }
-
-        // Direct word prefix match
-        dictionaryWords
-            .filter { it.word.startsWith(query, ignoreCase = true) }
-            .forEach { results.add(it.word) }
-
-        if (isBanglishMode) {
-            BanglishHelper.suggest(lower).forEach { results.add(it) }
-        }
-
-        return results.distinct().take(limit)
+        val mode = if (isBanglishMode) SuggestionLanguageMode.BANGLISH else SuggestionLanguageMode.BANGLA
+        val bar = BanglishTransliterator.buildSuggestionBar(
+            currentWord = query,
+            previousWord = "",
+            mode = mode,
+            dictionaryWords = dictionaryWords
+        )
+        return bar.plainTexts.take(limit)
     }
 }
 
-/**
- * Small deterministic Banglish lookup table for instant offline suggestions.
- */
+/** Backwards-compatible delegate wrapping [BanglishTransliterator]. */
 object BanglishHelper {
-    private val lexicons: Map<String, List<String>> = mapOf(
-        "ami" to listOf("আমি", "আমিও"),
-        "amra" to listOf("আমরা"),
-        "amar" to listOf("আমার"),
-        "tumi" to listOf("তুমি"),
-        "tomar" to listOf("তোমার"),
-        "apni" to listOf("আপনি"),
-        "apnar" to listOf("আপনার"),
-        "kemon" to listOf("কেমন"),
-        "achen" to listOf("আছেন"),
-        "acho" to listOf("আছো"),
-        "bhalo" to listOf("ভালো"),
-        "valo" to listOf("ভালো"),
-        "ashi" to listOf("আসি"),
-        "achi" to listOf("আছি"),
-        "dhonnobad" to listOf("ধন্যবাদ"),
-        "assalamu" to listOf("আসসালামু"),
-        "alaikum" to listOf("আলাইকুম"),
-        "salam" to listOf("সালাম"),
-        "kotha" to listOf("কথা"),
-        "kothay" to listOf("কোথায়"),
-        "bangla" to listOf("বাংলা"),
-        "bangladesh" to listOf("বাংলাদেশ"),
-        "ekhon" to listOf("এখন"),
-        "ajke" to listOf("আজকে"),
-        "kalke" to listOf("কালকে"),
-        "sokale" to listOf("সকালে"),
-        "rate" to listOf("রাতে"),
-        "ki" to listOf("কি", "কী"),
-        "keno" to listOf("কেন"),
-        "kobe" to listOf("কবে"),
-        "thik" to listOf("ঠিক"),
-        "ache" to listOf("আছে"),
-        "nei" to listOf("নেই"),
-        "na" to listOf("না"),
-        "ha" to listOf("হ্যাঁ"),
-        "haan" to listOf("হ্যাঁ"),
-        "chai" to listOf("চাই"),
-        "koro" to listOf("করো"),
-        "korbo" to listOf("করবো"),
-        "jabo" to listOf("যাবো"),
-        "aso" to listOf("আসো"),
-        "bondhu" to listOf("বন্ধু"),
-        "bhai" to listOf("ভাই"),
-        "apu" to listOf("আপু"),
-        "baba" to listOf("বাবা"),
-        "ma" to listOf("মা"),
-        "shuva" to listOf("শুভ"),
-        "ratul" to listOf("রাতুল"),
-        "jamgora" to listOf("জামগড়া"),
-        "ashulia" to listOf("আশুলিয়া"),
-        "savar" to listOf("সাভার"),
-        "dhaka" to listOf("ঢাকা"),
-        "office" to listOf("office", "অফিস"),
-        "meeting" to listOf("meeting", "মিটিং"),
-        "whatsapp" to listOf("WhatsApp", "হোয়াটসঅ্যাপ"),
-        "facebook" to listOf("Facebook", "ফেসবুক")
-    )
-
     fun suggest(prefix: String): List<String> {
-        if (prefix.isEmpty()) return emptyList()
-        val exact = lexicons[prefix].orEmpty()
-        val startsWith = lexicons
-            .filterKeys { it != prefix && it.startsWith(prefix) }
+        val lower = prefix.trim().lowercase()
+        if (lower.isEmpty()) return emptyList()
+        val exact = BanglishTransliterator.lexicon[lower].orEmpty()
+        val startsWith = BanglishTransliterator.lexicon
+            .filterKeys { it != lower && it.startsWith(lower) }
             .values
             .flatten()
-        return (exact + startsWith).distinct().take(4)
+        val phonetic = BanglishTransliterator.transliterate(lower)
+        return (exact + listOfNotNull(phonetic.takeIf { it != lower }) + startsWith)
+            .distinct()
+            .take(4)
     }
 }

@@ -1,5 +1,8 @@
 package com.example.data
 
+import com.example.asr.AudioSourcePreference
+import com.example.asr.VadStrictness
+
 enum class KeyboardLanguage(val code: String, val displayBn: String, val displayEn: String) {
     BANGLA("bn", "বাংলা", "Bangla"),
     BANGLISH("banglish", "Banglish", "Banglish"),
@@ -10,6 +13,11 @@ enum class KeyboardLanguage(val code: String, val displayBn: String, val display
         BANGLISH -> ENGLISH
         ENGLISH -> BANGLA
     }
+}
+
+enum class BanglaLayoutMode(val displayBn: String, val displayEn: String) {
+    TRADITIONAL("প্রচলিত বাংলা", "Traditional Bangla"),
+    PHONETIC("ফোনেটিক (Avro)", "Phonetic (Roman→বাংলা)")
 }
 
 enum class ThemeMode(val displayBn: String, val displayEn: String) {
@@ -49,6 +57,7 @@ enum class EnglishWordMode(val displayBn: String, val displayEn: String) {
 
 data class KothaKeySettings(
     val defaultLanguage: KeyboardLanguage = KeyboardLanguage.BANGLA,
+    val banglaLayoutMode: BanglaLayoutMode = BanglaLayoutMode.TRADITIONAL,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentTheme: AccentTheme = AccentTheme.TEAL,
     val keyboardHeight: KeyboardHeight = KeyboardHeight.MEDIUM,
@@ -58,6 +67,7 @@ data class KothaKeySettings(
     val showNumberRow: Boolean = false,
     val keyPreviewEnabled: Boolean = true,
     val showSuggestions: Boolean = true,
+    val autoConvertBanglishOnSpace: Boolean = true,
     val autoCapitalizeEnglish: Boolean = true,
     val doubleSpacePeriod: Boolean = true,
     val autoSpaceAfterDictation: Boolean = true,
@@ -65,6 +75,8 @@ data class KothaKeySettings(
     val highContrastMode: Boolean = false,
     val numberFormatMode: NumberFormatMode = NumberFormatMode.BANGLA_DIGITS,
     val englishWordMode: EnglishWordMode = EnglishWordMode.KEEP_ENGLISH,
+    val audioSourcePreference: AudioSourcePreference = AudioSourcePreference.AUTO,
+    val vadStrictness: VadStrictness = VadStrictness.BALANCED,
     val accessibilityLargeMode: Boolean = false,
     val clipboardEnabled: Boolean = true,
     val clipboardMaxItems: Int = 30,
