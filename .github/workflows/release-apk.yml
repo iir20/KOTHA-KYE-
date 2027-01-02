@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
+    paths:
+      - ".github/release-trigger-v0.2.0"
   workflow_dispatch:
     inputs:
       tag_name:
@@ -32,8 +36,10 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag_name }}"
-          else
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v0.2.0"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "apk_name=KothaKey-${TAG}.apk" >> "$GITHUB_OUTPUT"
@@ -189,6 +195,11 @@ jobs:
           path: release-out/*
           retention-days: 30
 
+      - name: Download brand video asset
+        run: |
+          curl -L --fail -o release-out/kothakey-brand-video.mp4 "https://muse.ai/files/1367312306466296/1191231630221727/7mdugw1qzuh80eu91x44hmj2/kothakey-messenger.mp4"
+          ls -lh release-out/kothakey-brand-video.mp4
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -199,3 +210,4 @@ jobs:
           files: |
             release-out/${{ steps.meta.outputs.apk_name }}
             release-out/${{ steps.meta.outputs.sha_name }}
+            release-out/kothakey-brand-video.mp4
