@@ -94,4 +94,33 @@ class BanglaTextProcessorTest {
         )
         assertEquals("আমি সাভার যাচ্ছি।", defaultSuggestions.first())
     }
+
+    @Test
+    fun expandedPunctuationCommandsWork() {
+        val result = BanglaTextProcessor.processDictation(
+            rawTranscript = "নোট কোলন উদ্ধৃতি শুরু দারুণ বিস্ময়বোধক চিহ্ন উদ্ধৃতি শেষ সেমিকোলন নতুন প্যারাগ্রাফ শেষ",
+            autoPunctuation = true,
+            autoSpaceAfterDictation = false,
+            numberFormatMode = NumberFormatMode.WORDS,
+            englishWordMode = EnglishWordMode.KEEP_ENGLISH
+        )
+        assertTrue(result is ProcessedUtterance.CommitText)
+        assertEquals("নোট: “দারুণ!”;\n\nশেষ", (result as ProcessedUtterance.CommitText).text)
+    }
+
+    @Test
+    fun undoAndRedoVoiceCommandsWork() {
+        assertEquals(
+            ProcessedUtterance.UndoLastDictation,
+            BanglaTextProcessor.processDictation(
+                "আগেরটা ফেরত আনো", true, true, NumberFormatMode.WORDS, EnglishWordMode.KEEP_ENGLISH
+            )
+        )
+        assertEquals(
+            ProcessedUtterance.RedoLastDictation,
+            BanglaTextProcessor.processDictation(
+                "আবার লেখো।", true, true, NumberFormatMode.WORDS, EnglishWordMode.KEEP_ENGLISH
+            )
+        )
+    }
 }

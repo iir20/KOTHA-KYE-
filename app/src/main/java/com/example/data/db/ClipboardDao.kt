@@ -13,11 +13,20 @@ interface ClipboardDao {
     @Query("SELECT * FROM clipboard_items WHERE isPinned = 1 ORDER BY createdAt DESC")
     suspend fun getPinned(): List<ClipboardItem>
 
+    @Query("SELECT * FROM clipboard_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Int): ClipboardItem?
+
     @Query("SELECT * FROM clipboard_items ORDER BY isPinned DESC, createdAt DESC LIMIT 1")
     suspend fun getLatest(): ClipboardItem?
 
-    @Query("SELECT * FROM clipboard_items WHERE text = :text LIMIT 1")
+    @Query("SELECT * FROM clipboard_items WHERE itemType = 'TEXT' AND text = :text LIMIT 1")
     suspend fun findByText(text: String): ClipboardItem?
+
+    @Query("SELECT * FROM clipboard_items WHERE itemType = 'IMAGE' AND text = :hash LIMIT 1")
+    suspend fun findImageByHash(hash: String): ClipboardItem?
+
+    @Query("SELECT imagePath FROM clipboard_items WHERE imagePath IS NOT NULL")
+    suspend fun getAllImagePaths(): List<String>
 
     @Insert
     suspend fun insert(item: ClipboardItem): Long

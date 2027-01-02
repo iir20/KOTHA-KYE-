@@ -1,10 +1,12 @@
 package com.example.ime
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -14,6 +16,12 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import androidx.core.content.FileProvider
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
+import java.io.File
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -103,9 +111,14 @@ class KothaKeyImeService : InputMethodService(),
     private var enterActionType by mutableStateOf(EnterActionType.NEWLINE)
     private var activePanel by mutableStateOf(KeyboardPanel.KEYS)
     private var showClearConfirm by mutableStateOf(false)
+    private var activeEditorInfo: EditorInfo? = null
+    private var lastDictatedText: String = ""
     private var latestDictatedSpanLength = 0
     private var lastSpaceTapMs = 0L
-    private var lastSavedClipText: String? = null
+    private var lastGlobeTapMs = 0L
+    private var lastSavedClipKey: String? = null
+    private var lastCommittedChar: Char? = null
+    private var clipboardFeedback by mutableStateOf<String?>(null)
 
     // Tracks immediate undo target after auto-conversion on Space
     private data class PendingUndo(val originalWord: String, val committedText: String)
@@ -235,6 +248,7 @@ class KothaKeyImeService : InputMethodService(),
                         activePanel = activePanel,
                         suggestionBar = suggestionBar,
                         clipboardItems = cachedClipboardItems,
+                        clipboardFeedback = clipboardFeedback,
                         dictationState = dictationState,
                         showClearConfirm = showClearConfirm,
                         onKeyPress = { ch -> handleCharacterInput(ch) },
@@ -250,19 +264,8 @@ class KothaKeyImeService : InputMethodService(),
                             playFeedback()
                             isSymbolsMode = !isSymbolsMode
                         },
-                        onLanguageCycle = {
-                            playFeedback()
-                            isSymbolsMode = false
-                            activePanel = KeyboardPanel.KEYS
-                            activeLanguage = activeLanguage.next()
-                            activeAppPackage?.let { pkg ->
-                                if (!isPasswordField) perAppLanguageMemory[pkg] = activeLanguage
-                            }
-                            languageFlow.value = activeLanguage
-                            pendingUndo = null
-                            updateWordBuffer("")
-                            updateAutoCapitalize()
-                        },
+                        onLanguageCycle = { handleGlobeShortPress() },
+                        onShowSystemImePicker = { handleGlobeLongPress() },
                         onSuggestionClick = { item -> handleSuggestionInsert(item) },
                         onToggleSuggestions = {
                             playFeedback()
@@ -272,16 +275,21 @@ class KothaKeyImeService : InputMethodService(),
                         },
                         onPanelChange = { panel ->
                             playFeedback()
-                            if (panel == KeyboardPanel.CLIPBOARD) captureCurrentClipboardIfAllowed()
+                            clipboardFeedback = null
+                            if (panel == KeyboardPanel.CLIPBOARD) {
+                                serviceScope.launch(Dispatchers.IO) { captureCurrentClipboardIfAllowed() }
+                            }
                             activePanel = panel
                         },
                         onPasteClip = { text ->
                             playFeedback()
                             val ic = currentInputConnection ?: return@KothaKeyKeyboardView
                             ic.commitText(text, 1)
+                            lastCommittedChar = text.lastOrNull()
                             pendingUndo = null
                             activePanel = KeyboardPanel.KEYS
                         },
+                        onPasteImageClip = { item -> handlePasteImageClip(item) },
                         onToggleClipPin = { item ->
                             serviceScope.launch(Dispatchers.IO) {
                                 container.clipboardRepository.togglePin(item)
@@ -306,9 +314,15 @@ class KothaKeyImeService : InputMethodService(),
                             playFeedback()
                             val ic = currentInputConnection ?: return@KothaKeyKeyboardView
                             ic.commitText(emoji, 1)
+                            lastCommittedChar = emoji.lastOrNull()
                             pendingUndo = null
                             serviceScope.launch(Dispatchers.IO) {
                                 container.settingsRepository.recordRecentEmoji(emoji)
+                            }
+                        },
+                        onClearRecentEmojis = {
+                            serviceScope.launch(Dispatchers.IO) {
+                                container.settingsRepository.clearRecentEmojis()
                             }
                         },
                         onOpenSettings = {
@@ -349,6 +363,7 @@ class KothaKeyImeService : InputMethodService(),
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
+        activeEditorInfo = info
         isPasswordField = isPasswordInput(info)
         activeAppPackage = info?.packageName
         if (!restarting) {
@@ -360,14 +375,19 @@ class KothaKeyImeService : InputMethodService(),
         }
         enterActionType = resolveEnterAction(info)
         pendingUndo = null
+        lastCommittedChar = null
+        clipboardFeedback = null
         updateWordBuffer("")
         previousWordFlow.value = ""
         showClearConfirm = false
         latestDictatedSpanLength = 0
         audioController.clearError()
-        container.tinyAsrEngine.refreshModelInfo()
         updateAutoCapitalize()
-        captureCurrentClipboardIfAllowed()
+        // Move model metadata & clipboard inspection OFF the UI thread so keyboard opens instantaneously!
+        serviceScope.launch(Dispatchers.IO) {
+            container.tinyAsrEngine.refreshModelInfo()
+            captureCurrentClipboardIfAllowed()
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -442,12 +462,13 @@ class KothaKeyImeService : InputMethodService(),
             pendingUndo = null
         }
 
-        // Auto-space after sentence punctuation when user starts typing a letter
+        // Auto-space after sentence punctuation using local cache (avoids IPC stutter on every tap!)
         val isPunct = text == "।" || text == "," || text == "." || text == "?" || text == "!"
         if (!isPunct && text != " " && text != "\n" && !isPasswordField) {
-            val prevChar = ic.getTextBeforeCursor(1, 0)?.firstOrNull()
+            val prevChar = lastCommittedChar
             if (prevChar != null && (prevChar == '।' || prevChar == '?' || prevChar == '!' || prevChar == ',')) {
                 ic.commitText(" $text", 1)
+                lastCommittedChar = text.lastOrNull()
                 previousWordFlow.value = ""
                 updateWordBuffer(text)
                 container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
@@ -458,6 +479,7 @@ class KothaKeyImeService : InputMethodService(),
 
         // Synchronous commit FIRST for near-zero typing latency
         ic.commitText(text, 1)
+        lastCommittedChar = text.lastOrNull()
         container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
         latestDictatedSpanLength = 0
         playFeedback()
@@ -510,6 +532,7 @@ class KothaKeyImeService : InputMethodService(),
             }
         }
         ic.commitText("${item.text} ", 1)
+        lastCommittedChar = ' '
         previousWordFlow.value = item.text
         updateWordBuffer("")
         if (!isPasswordField) {
@@ -530,6 +553,7 @@ class KothaKeyImeService : InputMethodService(),
             if (before == undo.committedText) {
                 ic.deleteSurroundingText(undo.committedText.length, 0)
                 ic.commitText(undo.originalWord, 1)
+                lastCommittedChar = undo.originalWord.lastOrNull()
                 updateWordBuffer(undo.originalWord)
                 // Remember user rejected auto-conversion for this word during session
                 if (!isPasswordField) {
@@ -557,6 +581,7 @@ class KothaKeyImeService : InputMethodService(),
                 updateWordBuffer(cur.dropLast(wordDrop))
             }
         }
+        lastCommittedChar = null
         container.lastKeyCommitLatencyUs = (System.nanoTime() - t0) / 1_000L
         playFeedback()
         if (latestDictatedSpanLength > 0) latestDictatedSpanLength--
@@ -565,6 +590,7 @@ class KothaKeyImeService : InputMethodService(),
     private fun handleDeleteWordGesture() {
         playFeedback()
         pendingUndo = null
+        lastCommittedChar = null
         val ic = currentInputConnection ?: return
         deleteLastWord(ic)
         updateWordBuffer("")
@@ -572,6 +598,7 @@ class KothaKeyImeService : InputMethodService(),
 
     private fun handleCursorMove(direction: Int) {
         pendingUndo = null
+        lastCommittedChar = null
         val ic = currentInputConnection ?: return
         val keyCode = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
@@ -605,6 +632,35 @@ class KothaKeyImeService : InputMethodService(),
         if (audioController.state.value.isRecording) stopDictationIfRunning() else startDictationIfAllowed()
     }
 
+    /** Short press Globe: debounced internal switch — NEVER reloads TinyASR or dictionaries! */
+    private fun handleGlobeShortPress() {
+        val now = System.currentTimeMillis()
+        if (now - lastGlobeTapMs < 100L) return
+        lastGlobeTapMs = now
+        playFeedback()
+        runCatching {
+            isSymbolsMode = false
+            activePanel = KeyboardPanel.KEYS
+            activeLanguage = activeLanguage.next()
+            activeAppPackage?.let { pkg ->
+                if (!isPasswordField) perAppLanguageMemory[pkg] = activeLanguage
+            }
+            languageFlow.value = activeLanguage
+            pendingUndo = null
+            // Preserve composing word cleanly when switching between Banglish ↔ English
+            updateAutoCapitalize()
+        }
+    }
+
+    /** Long press Globe: safely opens Android's keyboard picker ONLY (guarded against BadTokenException). */
+    private fun handleGlobeLongPress() {
+        playFeedback()
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showInputMethodPicker()
+        }
+    }
+
     private fun startDictationIfAllowed() {
         if (isPasswordField) {
             audioController.setPasswordDisabledError()
@@ -612,7 +668,10 @@ class KothaKeyImeService : InputMethodService(),
         }
         audioController.startDictation(
             sourcePreference = cachedSettings.audioSourcePreference,
-            vadStrictness = cachedSettings.vadStrictness
+            vadStrictness = cachedSettings.vadStrictness,
+            sensitivity = cachedSettings.sensitivityProfile,
+            noiseMode = cachedSettings.noiseMode,
+            calibration = cachedSettings.voiceCalibration
         ) { rawTranscript, _ ->
             serviceScope.launch(Dispatchers.Main.immediate) {
                 applyProcessedDictation(rawTranscript)
@@ -637,6 +696,8 @@ class KothaKeyImeService : InputMethodService(),
         when (processed) {
             is ProcessedUtterance.CommitText -> {
                 ic.commitText(processed.text, 1)
+                lastCommittedChar = processed.text.lastOrNull()
+                lastDictatedText = processed.text
                 latestDictatedSpanLength = processed.text.length
                 updateWordBuffer("")
                 serviceScope.launch(Dispatchers.IO) {
@@ -649,11 +710,76 @@ class KothaKeyImeService : InputMethodService(),
 
             ProcessedUtterance.DeleteLastWord -> deleteLastWord(ic)
             ProcessedUtterance.DeleteLastLine -> deleteLastLine(ic)
+            ProcessedUtterance.UndoLastDictation -> {
+                if (latestDictatedSpanLength > 0) {
+                    ic.deleteSurroundingText(latestDictatedSpanLength, 0)
+                    latestDictatedSpanLength = 0
+                }
+            }
+            ProcessedUtterance.RedoLastDictation -> {
+                if (lastDictatedText.isNotEmpty()) {
+                    ic.commitText(lastDictatedText, 1)
+                    latestDictatedSpanLength = lastDictatedText.length
+                }
+            }
             ProcessedUtterance.RequestClearConfirmation -> {
                 if (latestDictatedSpanLength > 0) showClearConfirm = true
             }
 
             ProcessedUtterance.Empty -> Unit
+        }
+    }
+
+    private fun handlePasteImageClip(item: ClipboardItem) {
+        playFeedback()
+        val path = item.imagePath ?: return
+        val mime = item.mimeType ?: "image/png"
+        val file = File(path)
+        if (!file.exists()) {
+            clipboardFeedback = "ছবিটি আর পাওয়া যাচ্ছে না"
+            return
+        }
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrNull() ?: return
+
+        val ic = currentInputConnection
+        val editor = activeEditorInfo
+        val supportedMimes = if (editor != null) EditorInfoCompat.getContentMimeTypes(editor) else emptyArray()
+        val appAcceptsImage = supportedMimes.any { accepted ->
+            accepted == "*/*" || accepted == "image/*" || accepted.equals(mime, ignoreCase = true)
+        }
+
+        if (ic != null && editor != null && appAcceptsImage) {
+            val contentInfo = InputContentInfoCompat(
+                contentUri,
+                ClipDescription("KothaKey Image", arrayOf(mime)),
+                null
+            )
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+                InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
+            } else 0
+            val accepted = runCatching {
+                InputConnectionCompat.commitContent(ic, editor, contentInfo, flags, null)
+            }.getOrDefault(false)
+            if (accepted) {
+                clipboardFeedback = null
+                activePanel = KeyboardPanel.KEYS
+                return
+            }
+        }
+
+        // Honest fallback for apps that do not accept rich image paste
+        clipboardFeedback = "এই অ্যাপ ছবি পেস্ট সমর্থন করে না — শেয়ার মেনু খোলা হচ্ছে"
+        runCatching {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(Intent.createChooser(shareIntent, "ছবি শেয়ার করুন").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
         }
     }
 
@@ -663,9 +789,37 @@ class KothaKeyImeService : InputMethodService(),
         runCatching {
             val clip = cm.primaryClip ?: return
             if (clip.itemCount <= 0) return
-            val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            if (text.isBlank() || text == lastSavedClipText) return
-            lastSavedClipText = text
+            val firstItem = clip.getItemAt(0) ?: return
+            val desc = clip.description
+
+            // 1. Check copied screenshot / image URI first (zero broad storage permissions needed!)
+            val uri: Uri? = firstItem.uri
+            val imgMime = desc?.let { d ->
+                (0 until d.mimeTypeCount).map { d.getMimeType(it) }.firstOrNull { it.startsWith("image/") }
+            }
+            if (uri != null && imgMime != null) {
+                val key = "IMG:$uri"
+                if (key == lastSavedClipKey) return
+                lastSavedClipKey = key
+                val sourceLabel = desc.label?.toString()?.takeIf { it.isNotBlank() } ?: "স্ক্রিনশট / ছবি"
+                serviceScope.launch(Dispatchers.IO) {
+                    container.clipboardRepository.saveImageClip(
+                        uri = uri,
+                        mimeType = imgMime,
+                        sourceLabel = sourceLabel,
+                        maxItems = cachedSettings.clipboardMaxItems,
+                        autoClearHours = cachedSettings.clipboardAutoClearHours
+                    )
+                }
+                return
+            }
+
+            // 2. Otherwise capture non-sensitive text (OTP/PIN/password/card skipped automatically!)
+            val text = firstItem.coerceToText(this)?.toString().orEmpty()
+            if (text.isBlank()) return
+            val key = "TXT:$text"
+            if (key == lastSavedClipKey) return
+            lastSavedClipKey = key
             serviceScope.launch(Dispatchers.IO) {
                 container.clipboardRepository.saveClip(
                     rawText = text,

@@ -14,6 +14,9 @@ import com.example.asr.AudioCaptureController
 import com.example.asr.AudioSourcePreference
 import com.example.asr.DictationUiState
 import com.example.asr.ModelImportResult
+import com.example.asr.NoiseMode
+import com.example.asr.SensitivityProfile
+import com.example.asr.SpeechGate
 import com.example.asr.TinyAsrModelInfo
 import com.example.asr.VadStrictness
 import com.example.data.AccentTheme
@@ -32,6 +35,8 @@ import com.example.data.db.DictionaryWord
 import com.example.ime.KothaKeyImeService
 import com.example.text.BanglaTextProcessor
 import com.example.text.ProcessedUtterance
+import com.example.ui.screens.CalibrationStep
+import com.example.ui.screens.CalibrationUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -79,6 +84,12 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
 
     private val _showClearConfirm = MutableStateFlow(false)
     val showClearConfirm: StateFlow<Boolean> = _showClearConfirm.asStateFlow()
+
+    private val _calibrationUiState = MutableStateFlow(CalibrationUiState())
+    val calibrationUiState: StateFlow<CalibrationUiState> = _calibrationUiState.asStateFlow()
+
+    private var lastDictatedText: String = ""
+    private var previousTestTextBeforeLastDictation: String? = null
 
     init {
         viewModelScope.launch {
@@ -137,7 +148,10 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
             val s = settings.value
             audioController.startDictation(
                 sourcePreference = s.audioSourcePreference,
-                vadStrictness = s.vadStrictness
+                vadStrictness = s.vadStrictness,
+                sensitivity = s.sensitivityProfile,
+                noiseMode = s.noiseMode,
+                calibration = s.voiceCalibration
             ) { rawTranscript, _ ->
                 applyTestDictation(rawTranscript)
             }
@@ -149,7 +163,10 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
             val s = settings.value
             audioController.startDictation(
                 sourcePreference = s.audioSourcePreference,
-                vadStrictness = s.vadStrictness
+                vadStrictness = s.vadStrictness,
+                sensitivity = s.sensitivityProfile,
+                noiseMode = s.noiseMode,
+                calibration = s.voiceCalibration
             ) { rawTranscript, _ ->
                 applyTestDictation(rawTranscript)
             }
@@ -182,6 +199,8 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
         )
         when (processed) {
             is ProcessedUtterance.CommitText -> {
+                previousTestTextBeforeLastDictation = _testInputText.value
+                lastDictatedText = processed.text
                 _testInputText.update { it + processed.text }
                 viewModelScope.launch(Dispatchers.IO) {
                     container.settingsRepository.setLastDictatedSentence(processed.text.trim())
@@ -201,6 +220,19 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
                 _testInputText.update { current ->
                     val idx = current.lastIndexOf('\n')
                     if (idx >= 0) current.substring(0, idx) else ""
+                }
+            }
+
+            ProcessedUtterance.UndoLastDictation -> {
+                previousTestTextBeforeLastDictation?.let { prev ->
+                    _testInputText.value = prev
+                }
+            }
+
+            ProcessedUtterance.RedoLastDictation -> {
+                if (lastDictatedText.isNotEmpty()) {
+                    previousTestTextBeforeLastDictation = _testInputText.value
+                    _testInputText.update { it + lastDictatedText }
                 }
             }
 
@@ -344,10 +376,104 @@ class KothaKeyViewModel(application: Application) : AndroidViewModel(application
     fun setEnglishWordMode(v: EnglishWordMode) = viewModelScope.launch { container.settingsRepository.setEnglishWordMode(v) }
     fun setAudioSourcePreference(v: AudioSourcePreference) = viewModelScope.launch { container.settingsRepository.setAudioSourcePreference(v) }
     fun setVadStrictness(v: VadStrictness) = viewModelScope.launch { container.settingsRepository.setVadStrictness(v) }
+    fun setSensitivityProfile(v: SensitivityProfile) = viewModelScope.launch { container.settingsRepository.setSensitivityProfile(v) }
+    fun setNoiseMode(v: NoiseMode) = viewModelScope.launch { container.settingsRepository.setNoiseMode(v) }
+    fun setShowKeyBorders(v: Boolean) = viewModelScope.launch { container.settingsRepository.setShowKeyBorders(v) }
+    fun setElderVoiceMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setElderVoiceMode(v) }
+    fun setLongDictationMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setLongDictationMode(v) }
     fun setAccessibilityLargeMode(v: Boolean) = viewModelScope.launch { container.settingsRepository.setAccessibilityLargeMode(v) }
     fun setClipboardEnabled(v: Boolean) = viewModelScope.launch { container.settingsRepository.setClipboardEnabled(v) }
     fun setClipboardMaxItems(v: Int) = viewModelScope.launch { container.settingsRepository.setClipboardMaxItems(v) }
     fun setClipboardAutoClearHours(v: Int) = viewModelScope.launch { container.settingsRepository.setClipboardAutoClearHours(v) }
+
+    fun startNoiseCalibrationStep() {
+        if (!audioController.hasMicPermission()) {
+            _calibrationUiState.value = CalibrationUiState(
+                step = CalibrationStep.ERROR,
+                messageBn = "আগে মাইক্রোফোন অনুমতি দিন।"
+            )
+            return
+        }
+        _calibrationUiState.value = CalibrationUiState(
+            step = CalibrationStep.MEASURING_SILENCE,
+            messageBn = "২ সেকেন্ড চুপ থাকুন — ঘরের নয়েজ মাপা হচ্ছে…"
+        )
+        audioController.sampleCalibrationRms(
+            durationMs = 2000L,
+            sourcePreference = settings.value.audioSourcePreference
+        ) { meanRms, _ ->
+            if (meanRms <= 0f) {
+                _calibrationUiState.value = CalibrationUiState(
+                    step = CalibrationStep.ERROR,
+                    messageBn = "মাইক্রোফোন থেকে সিগন্যাল পাওয়া যায়নি।"
+                )
+            } else {
+                _calibrationUiState.value = CalibrationUiState(
+                    step = CalibrationStep.READY_FOR_SPEECH,
+                    measuredNoiseRms = meanRms,
+                    messageBn = String.format(
+                        "ধাপ ১ সম্পন্ন (ফ্লোর %.1f dBFS)। এবার '২. কথা বলুন' চেপে স্বাভাবিক স্বরে বলুন: “আমি বাংলায় কথা বলছি”",
+                        SpeechGate.rmsToDbfs(meanRms)
+                    )
+                )
+            }
+        }
+    }
+
+    fun startSpeechCalibrationStep() {
+        if (!audioController.hasMicPermission()) {
+            _calibrationUiState.value = CalibrationUiState(
+                step = CalibrationStep.ERROR,
+                messageBn = "আগে মাইক্রোফোন অনুমতি দিন।"
+            )
+            return
+        }
+        val noiseFloor = _calibrationUiState.value.measuredNoiseRms
+            ?: settings.value.voiceCalibration.noiseFloorRms
+        _calibrationUiState.value = CalibrationUiState(
+            step = CalibrationStep.MEASURING_SPEECH,
+            measuredNoiseRms = noiseFloor,
+            messageBn = "স্বাভাবিক দূরত্বে (২৫–৪৫ সেমি) বলুন: “আমি বাংলায় কথা বলছি”"
+        )
+        audioController.sampleCalibrationRms(
+            durationMs = 2600L,
+            sourcePreference = settings.value.audioSourcePreference
+        ) { meanRms, peakRms ->
+            val speechSample = maxOf(meanRms, peakRms * 0.6f)
+            if (speechSample <= noiseFloor * 1.4f) {
+                _calibrationUiState.value = CalibrationUiState(
+                    step = CalibrationStep.ERROR,
+                    measuredNoiseRms = noiseFloor,
+                    messageBn = "কণ্ঠ যথেষ্ট স্পষ্ট শোনা যায়নি — আরেকটু কাছে বা স্পষ্ট করে বলুন।"
+                )
+            } else {
+                val cal = SpeechGate.buildCalibration(noiseFloorRms = noiseFloor, normalSpeechRms = speechSample)
+                viewModelScope.launch {
+                    container.settingsRepository.setVoiceCalibration(cal)
+                }
+                _calibrationUiState.value = CalibrationUiState(
+                    step = CalibrationStep.DONE,
+                    measuredNoiseRms = cal.noiseFloorRms,
+                    messageBn = String.format(
+                        "সম্পন্ন! SNR %.1f dB · প্রস্তাবিত গেন %.1fx সংরক্ষিত হয়েছে।",
+                        cal.calibratedSnrDb,
+                        cal.recommendedGain
+                    )
+                )
+            }
+        }
+    }
+
+    fun resetVoiceCalibration() {
+        viewModelScope.launch {
+            container.settingsRepository.resetVoiceCalibration()
+        }
+        _calibrationUiState.value = CalibrationUiState(
+            step = CalibrationStep.IDLE,
+            measuredNoiseRms = null,
+            messageBn = "ক্যালিব্রেশন রিসেট হয়েছে।"
+        )
+    }
 
     override fun onCleared() {
         audioController.cancelDictation()

@@ -44,13 +44,13 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -118,6 +118,7 @@ fun KothaKeyKeyboardView(
     activePanel: KeyboardPanel,
     suggestionBar: SuggestionBarResult,
     clipboardItems: List<ClipboardItem>,
+    clipboardFeedback: String? = null,
     dictationState: DictationUiState,
     showClearConfirm: Boolean,
     onKeyPress: (String) -> Unit,
@@ -128,15 +129,18 @@ fun KothaKeyKeyboardView(
     onShiftToggle: () -> Unit,
     onSymbolsToggle: () -> Unit,
     onLanguageCycle: () -> Unit,
+    onShowSystemImePicker: () -> Unit = {},
     onSuggestionClick: (SuggestionItem) -> Unit,
     onToggleSuggestions: () -> Unit,
     onPanelChange: (KeyboardPanel) -> Unit,
     onPasteClip: (String) -> Unit,
+    onPasteImageClip: (ClipboardItem) -> Unit = {},
     onToggleClipPin: (ClipboardItem) -> Unit,
     onDeleteClip: (Int) -> Unit,
     onClearUnpinnedClips: () -> Unit,
     onClearAllClips: () -> Unit,
     onEmojiInsert: (String) -> Unit,
+    onClearRecentEmojis: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onExpandOneHanded: () -> Unit,
     onSwapOneHanded: () -> Unit,
@@ -151,17 +155,31 @@ fun KothaKeyKeyboardView(
     val palette = LocalKeyboardPalette.current
     val effectivePhonetic = language == KeyboardLanguage.BANGLISH ||
         (language == KeyboardLanguage.BANGLA && settings.banglaLayoutMode == BanglaLayoutMode.PHONETIC)
+    var symbolsPage2 by remember(isSymbolsMode, language) { mutableStateOf(false) }
 
-    val keyHeight = remember(settings.keyboardHeight, settings.accessibilityLargeMode) {
+    val keyHeight = remember(settings.keyboardHeight, settings.accessibilityLargeMode, settings.elderVoiceMode) {
         val base = settings.keyboardHeight.keyHeightDp.dp
-        if (settings.accessibilityLargeMode) base + 6.dp else base
+        when {
+            settings.elderVoiceMode -> base + 8.dp
+            settings.accessibilityLargeMode -> base + 6.dp
+            else -> base
+        }
     }
     val rowSpacing = 5.dp
-    // Fixed height for the body panel so switching KEYS / CLIPBOARD / EMOJI causes zero jump
-    val bodyHeight = remember(keyHeight, settings.showNumberRow) {
-        val baseRows = 5
-        val extraRow = if (settings.showNumberRow) 1 else 0
-        keyHeight * (baseRows + extraRow) + rowSpacing * (baseRows + extraRow - 1) + 14.dp
+    // Exact row count calculation — prevents bottom row squeezing or overlapping!
+    val bodyHeight = remember(keyHeight, settings.showNumberRow, language, effectivePhonetic, isSymbolsMode, settings.elderVoiceMode) {
+        if (settings.elderVoiceMode) {
+            248.dp
+        } else {
+            val charRows = when {
+                isSymbolsMode -> 3
+                effectivePhonetic || language == KeyboardLanguage.ENGLISH -> 3
+                else -> 4 // Traditional Bangla has 4 character rows
+            }
+            val extraNumberRow = if (settings.showNumberRow && !isSymbolsMode) 1 else 0
+            val totalRows = charRows + extraNumberRow + 1 // +1 for bottom bar
+            keyHeight * totalRows + rowSpacing * (totalRows - 1) + 14.dp
+        }
     }
 
     Column(
@@ -169,7 +187,7 @@ fun KothaKeyKeyboardView(
             .fillMaxWidth()
             .background(palette.trayBackground)
             .navigationBarsPadding()
-            .padding(bottom = 6.dp)
+            .padding(bottom = 8.dp)
     ) {
         KeyboardToolbarStrip(
             language = language,
@@ -182,7 +200,6 @@ fun KothaKeyKeyboardView(
             onSuggestionClick = onSuggestionClick,
             onToggleSuggestions = onToggleSuggestions,
             onPanelChange = onPanelChange,
-            onLanguageCycle = onLanguageCycle,
             onOpenSettings = onOpenSettings,
             onDismissError = onDismissError,
             onConfirmClear = onConfirmClear,
@@ -195,7 +212,9 @@ fun KothaKeyKeyboardView(
                 panelHeight = bodyHeight,
                 isPasswordField = isPasswordField,
                 clipboardEnabled = settings.clipboardEnabled,
-                onPaste = onPasteClip,
+                feedbackMessage = clipboardFeedback,
+                onPasteText = onPasteClip,
+                onPasteImage = onPasteImageClip,
                 onTogglePin = onToggleClipPin,
                 onDelete = onDeleteClip,
                 onClearUnpinned = onClearUnpinnedClips,
@@ -212,76 +231,178 @@ fun KothaKeyKeyboardView(
                     else -> "ABC"
                 },
                 onEmojiInsert = onEmojiInsert,
+                onClearRecents = onClearRecentEmojis,
                 onBackspace = onBackspace,
                 onBack = { onPanelChange(KeyboardPanel.KEYS) }
             )
 
             KeyboardPanel.KEYS -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(bodyHeight)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (settings.oneHandedMode == OneHandedMode.RIGHT) {
-                        OneHandedGutter(
-                            isOnLeft = true,
-                            onExpand = onExpandOneHanded,
-                            onSwap = onSwapOneHanded
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(rowSpacing, Alignment.CenterVertically)
+                if (settings.elderVoiceMode) {
+                    ElderVoiceLayout(
+                        height = bodyHeight,
+                        dictationState = dictationState,
+                        onMicTap = onMicTap,
+                        onMicHoldStart = onMicHoldStart,
+                        onMicHoldEnd = onMicHoldEnd,
+                        onBackspace = onBackspace,
+                        onSpace = { onKeyPress(" ") },
+                        onEnter = onEnter,
+                        onExitElder = onOpenSettings
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(bodyHeight)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        KeyboardCharacterGrid(
-                            language = language,
-                            usePhoneticLayout = effectivePhonetic,
-                            isShifted = isShifted,
-                            isSymbolsMode = isSymbolsMode,
-                            showNumberRow = settings.showNumberRow,
-                            keyPreviewEnabled = settings.keyPreviewEnabled,
-                            keyHeight = keyHeight,
-                            rowSpacing = rowSpacing,
-                            accessibilityLargeMode = settings.accessibilityLargeMode,
-                            onKeyPress = onKeyPress,
-                            onBackspace = onBackspace,
-                            onDeleteWord = onDeleteWord,
-                            onShiftToggle = onShiftToggle,
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (settings.oneHandedMode == OneHandedMode.RIGHT) {
+                            OneHandedGutter(
+                                isOnLeft = true,
+                                onExpand = onExpandOneHanded,
+                                onSwap = onSwapOneHanded
+                            )
+                        }
 
-                        KeyboardBottomBar(
-                            language = language,
-                            isPhoneticBangla = effectivePhonetic,
-                            isSymbolsMode = isSymbolsMode,
-                            enterActionType = enterActionType,
-                            keyHeight = keyHeight,
-                            accessibilityLargeMode = settings.accessibilityLargeMode,
-                            dictationState = dictationState,
-                            onSymbolsToggle = onSymbolsToggle,
-                            onLanguageCycle = onLanguageCycle,
-                            onKeyPress = onKeyPress,
-                            onCursorMove = onCursorMove,
-                            onEnter = onEnter,
-                            onMicTap = onMicTap,
-                            onMicHoldStart = onMicHoldStart,
-                            onMicHoldEnd = onMicHoldEnd
-                        )
-                    }
+                        Column(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(rowSpacing, Alignment.CenterVertically)
+                        ) {
+                            KeyboardCharacterGrid(
+                                language = language,
+                                usePhoneticLayout = effectivePhonetic,
+                                isShifted = isShifted,
+                                isSymbolsMode = isSymbolsMode,
+                                symbolsPage2 = symbolsPage2,
+                                showNumberRow = settings.showNumberRow,
+                                showKeyBorders = settings.showKeyBorders,
+                                keyPreviewEnabled = settings.keyPreviewEnabled,
+                                keyHeight = keyHeight,
+                                rowSpacing = rowSpacing,
+                                accessibilityLargeMode = settings.accessibilityLargeMode,
+                                onKeyPress = onKeyPress,
+                                onBackspace = onBackspace,
+                                onDeleteWord = onDeleteWord,
+                                onShiftToggle = {
+                                    if (isSymbolsMode) symbolsPage2 = !symbolsPage2 else onShiftToggle()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
 
-                    if (settings.oneHandedMode == OneHandedMode.LEFT) {
-                        OneHandedGutter(
-                            isOnLeft = false,
-                            onExpand = onExpandOneHanded,
-                            onSwap = onSwapOneHanded
-                        )
+                            KeyboardBottomBar(
+                                language = language,
+                                isPhoneticBangla = effectivePhonetic,
+                                isSymbolsMode = isSymbolsMode,
+                                showKeyBorders = settings.showKeyBorders,
+                                enterActionType = enterActionType,
+                                keyHeight = keyHeight,
+                                accessibilityLargeMode = settings.accessibilityLargeMode,
+                                dictationState = dictationState,
+                                onSymbolsToggle = {
+                                    symbolsPage2 = false
+                                    onSymbolsToggle()
+                                },
+                                onLanguageCycle = onLanguageCycle,
+                                onShowSystemImePicker = onShowSystemImePicker,
+                                onKeyPress = onKeyPress,
+                                onCursorMove = onCursorMove,
+                                onEnter = onEnter,
+                                onMicTap = onMicTap,
+                                onMicHoldStart = onMicHoldStart,
+                                onMicHoldEnd = onMicHoldEnd
+                            )
+                        }
+
+                        if (settings.oneHandedMode == OneHandedMode.LEFT) {
+                            OneHandedGutter(
+                                isOnLeft = false,
+                                onExpand = onExpandOneHanded,
+                                onSwap = onSwapOneHanded
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ElderVoiceLayout(
+    height: Dp,
+    dictationState: DictationUiState,
+    onMicTap: () -> Unit,
+    onMicHoldStart: () -> Unit,
+    onMicHoldEnd: () -> Unit,
+    onBackspace: () -> Unit,
+    onSpace: () -> Unit,
+    onEnter: () -> Unit,
+    onExitElder: () -> Unit
+) {
+    val palette = LocalKeyboardPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth().height(height).padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = when {
+                dictationState.isRecording -> dictationState.distanceHintBn.ifBlank { "শুনছি…" }
+                dictationState.isProcessing -> "প্রক্রিয়াকরণ হচ্ছে…"
+                dictationState.lastError != null -> dictationState.lastError.shortBn
+                else -> "কথা বলতে বড় বোতামে চাপুন"
+            },
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = palette.keyLabel
+        )
+        LargeMicKey(
+            dictationState = dictationState,
+            height = 112.dp,
+            onMicTap = onMicTap,
+            onMicHoldStart = onMicHoldStart,
+            onMicHoldEnd = onMicHoldEnd,
+            modifier = Modifier.fillMaxWidth(0.75f)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SpecialActionKey(
+                onClick = onSpace,
+                active = false,
+                showBorder = true,
+                contentDescription = "স্পেস",
+                modifier = Modifier.weight(1f).height(52.dp)
+            ) {
+                Text("স্পেস", style = MaterialTheme.typography.titleSmall)
+            }
+            SpecialActionKey(
+                onClick = onBackspace,
+                active = false,
+                showBorder = true,
+                contentDescription = "মুছুন",
+                modifier = Modifier.weight(1f).height(52.dp)
+            ) {
+                Text("মুছুন", style = MaterialTheme.typography.titleSmall)
+            }
+            Surface(
+                onClick = onEnter,
+                shape = RoundedCornerShape(10.dp),
+                color = palette.primaryActionBg,
+                modifier = Modifier.weight(1f).height(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("পাঠান", style = MaterialTheme.typography.titleSmall, color = palette.primaryActionContent)
+                }
+            }
+        }
+        Text(
+            text = "পূর্ণ কিবোর্ডের জন্য সেটিংস খুলুন",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.keySubLabel,
+            modifier = Modifier.clickable { onExitElder() }
+        )
     }
 }
 
@@ -331,7 +452,6 @@ private fun KeyboardToolbarStrip(
     onSuggestionClick: (SuggestionItem) -> Unit,
     onToggleSuggestions: () -> Unit,
     onPanelChange: (KeyboardPanel) -> Unit,
-    onLanguageCycle: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismissError: () -> Unit,
     onConfirmClear: () -> Unit,
@@ -411,10 +531,11 @@ private fun KeyboardToolbarStrip(
                     }
                     Text(
                         text = when {
-                            dictationState.isLoadingModel -> "মডেল লোড হচ্ছে..."
-                            dictationState.isProcessing -> "প্রক্রিয়াকরণ হচ্ছে..."
+                            dictationState.isLoadingModel -> "মডেল লোড হচ্ছে…"
+                            dictationState.isProcessing -> "প্রক্রিয়াকরণ হচ্ছে…"
                             dictationState.partialText.isNotBlank() -> dictationState.partialText
-                            else -> dictationState.gateState.labelBn + "..."
+                            dictationState.distanceHintBn.isNotBlank() -> dictationState.distanceHintBn
+                            else -> dictationState.gateState.labelBn
                         },
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = palette.keyLabel,
@@ -587,20 +708,6 @@ private fun KeyboardToolbarStrip(
 
                     ToolbarIconButton(
                         selected = false,
-                        contentDescription = "ভাষা পরিবর্তন",
-                        testTag = "tb_lang_btn",
-                        onClick = onLanguageCycle
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SwapHoriz,
-                            contentDescription = null,
-                            tint = palette.keySubLabel,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    ToolbarIconButton(
-                        selected = false,
                         contentDescription = "সেটিংস",
                         testTag = "tb_settings_btn",
                         onClick = onOpenSettings
@@ -670,7 +777,9 @@ private fun KeyboardCharacterGrid(
     usePhoneticLayout: Boolean,
     isShifted: Boolean,
     isSymbolsMode: Boolean,
+    symbolsPage2: Boolean,
     showNumberRow: Boolean,
+    showKeyBorders: Boolean,
     keyPreviewEnabled: Boolean,
     keyHeight: Dp,
     rowSpacing: Dp,
@@ -681,8 +790,10 @@ private fun KeyboardCharacterGrid(
     onShiftToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val rows = remember(language, usePhoneticLayout, isShifted, isSymbolsMode) {
+    val rows = remember(language, usePhoneticLayout, isShifted, isSymbolsMode, symbolsPage2) {
         when {
+            isSymbolsMode && symbolsPage2 && language == KeyboardLanguage.BANGLA -> KeyboardLayouts.banglaSymbolsPage2Rows
+            isSymbolsMode && symbolsPage2 -> KeyboardLayouts.englishSymbolsPage2Rows
             isSymbolsMode && language == KeyboardLanguage.BANGLA -> KeyboardLayouts.banglaSymbolsRows
             isSymbolsMode -> KeyboardLayouts.englishSymbolsRows
             usePhoneticLayout && isShifted -> KeyboardLayouts.englishUpperRows
@@ -718,27 +829,9 @@ private fun KeyboardCharacterGrid(
                 numberRow.forEach { spec ->
                     CharKey(
                         spec = spec,
-                        height = (keyHeight - 6.dp).coerceAtLeast(36.dp),
+                        height = (keyHeight - 4.dp).coerceAtLeast(36.dp),
                         fontSizeSp = 15.sp,
-                        showPreview = keyPreviewEnabled,
-                        onPress = onKeyPress,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // Banglish / Phonetic Bangla quick diacritic & conjunct helper row
-        if (usePhoneticLayout && !isSymbolsMode) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                KeyboardLayouts.banglishQuickRow.forEach { spec ->
-                    CharKey(
-                        spec = spec,
-                        height = (keyHeight - 8.dp).coerceAtLeast(34.dp),
-                        fontSizeSp = 16.sp,
+                        showKeyBorders = showKeyBorders,
                         showPreview = keyPreviewEnabled,
                         onPress = onKeyPress,
                         modifier = Modifier.weight(1f)
@@ -754,20 +847,28 @@ private fun KeyboardCharacterGrid(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isLastCharRow && !isSymbolsMode) {
+                if (isLastCharRow) {
                     SpecialActionKey(
                         onClick = onShiftToggle,
-                        active = isShifted,
-                        contentDescription = if (language == KeyboardLanguage.BANGLA && !usePhoneticLayout) "যুক্তাক্ষর ও স্বরবর্ণ" else "Shift",
-                        modifier = Modifier.weight(1.35f).height(keyHeight).testTag("kb_shift_btn")
+                        active = if (isSymbolsMode) symbolsPage2 else isShifted,
+                        showBorder = showKeyBorders,
+                        contentDescription = when {
+                            isSymbolsMode -> "আরও চিহ্ন"
+                            language == KeyboardLanguage.BANGLA && !usePhoneticLayout -> "যুক্তাক্ষর ও স্বরবর্ণ"
+                            else -> "Shift"
+                        },
+                        modifier = Modifier.weight(1.3f).height(keyHeight).testTag("kb_shift_btn")
                     ) {
-                        if (language == KeyboardLanguage.BANGLA && !usePhoneticLayout) {
-                            Text(
+                        when {
+                            isSymbolsMode -> Text(
+                                text = if (symbolsPage2) "?১২৩" else "=\\<",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                            language == KeyboardLanguage.BANGLA && !usePhoneticLayout -> Text(
                                 text = if (isShifted) "কখ" else "অআ",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                             )
-                        } else {
-                            Icon(
+                            else -> Icon(
                                 imageVector = Icons.Default.ArrowUpward,
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp)
@@ -783,6 +884,7 @@ private fun KeyboardCharacterGrid(
                         spec = spec,
                         height = keyHeight,
                         fontSizeSp = fontSizeSp,
+                        showKeyBorders = showKeyBorders,
                         showPreview = keyPreviewEnabled,
                         onPress = onKeyPress,
                         modifier = Modifier.weight(spec.weight)
@@ -791,9 +893,10 @@ private fun KeyboardCharacterGrid(
 
                 if (isLastCharRow) {
                     BackspaceKey(
+                        showBorder = showKeyBorders,
                         onBackspace = onBackspace,
                         onDeleteWord = onDeleteWord,
-                        modifier = Modifier.weight(1.35f).height(keyHeight).testTag("kb_backspace_btn")
+                        modifier = Modifier.weight(1.3f).height(keyHeight).testTag("kb_backspace_btn")
                     )
                 } else if (row.size == 9) {
                     Spacer(Modifier.weight(0.35f))
@@ -808,12 +911,14 @@ private fun KeyboardBottomBar(
     language: KeyboardLanguage,
     isPhoneticBangla: Boolean,
     isSymbolsMode: Boolean,
+    showKeyBorders: Boolean,
     enterActionType: EnterActionType,
     keyHeight: Dp,
     accessibilityLargeMode: Boolean,
     dictationState: DictationUiState,
     onSymbolsToggle: () -> Unit,
     onLanguageCycle: () -> Unit,
+    onShowSystemImePicker: () -> Unit,
     onKeyPress: (String) -> Unit,
     onCursorMove: (Int) -> Unit,
     onEnter: () -> Unit,
@@ -822,7 +927,7 @@ private fun KeyboardBottomBar(
     onMicHoldEnd: () -> Unit
 ) {
     val palette = LocalKeyboardPalette.current
-    val bottomHeight = if (accessibilityLargeMode) keyHeight + 8.dp else keyHeight + 4.dp
+    val bottomHeight = if (accessibilityLargeMode) keyHeight + 6.dp else keyHeight + 2.dp
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -832,6 +937,7 @@ private fun KeyboardBottomBar(
         SpecialActionKey(
             onClick = onSymbolsToggle,
             active = isSymbolsMode,
+            showBorder = showKeyBorders,
             contentDescription = "চিহ্ন ও সংখ্যা",
             modifier = Modifier.weight(1.1f).height(bottomHeight).testTag("kb_symbols_btn")
         ) {
@@ -841,32 +947,26 @@ private fun KeyboardBottomBar(
             )
         }
 
-        SpecialActionKey(
-            onClick = onLanguageCycle,
-            active = false,
-            contentDescription = "ভাষা পরিবর্তন",
-            modifier = Modifier.weight(1.0f).height(bottomHeight).testTag("kb_lang_btn")
-        ) {
-            Text(
-                text = when (language) {
-                    KeyboardLanguage.BANGLA -> if (isPhoneticBangla) "অ↔a" else "বাং"
-                    KeyboardLanguage.BANGLISH -> "Bng"
-                    KeyboardLanguage.ENGLISH -> "EN"
-                },
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-            )
-        }
+        // Dedicated Globe key: short press = internal cycle, long press = Android keyboard picker ONLY
+        GlobeLanguageKey(
+            height = bottomHeight,
+            showBorder = showKeyBorders,
+            onShortPress = onLanguageCycle,
+            onLongPress = onShowSystemImePicker,
+            modifier = Modifier.weight(0.95f)
+        )
 
         SpacebarKey(
             label = when (language) {
-                KeyboardLanguage.BANGLA -> if (isPhoneticBangla) "ফোনেটিক" else "বাংলা"
+                KeyboardLanguage.BANGLA -> if (isPhoneticBangla) "বাংলা (Avro)" else "বাংলা"
                 KeyboardLanguage.BANGLISH -> "Banglish"
                 KeyboardLanguage.ENGLISH -> "English"
             },
             height = bottomHeight,
+            showBorder = showKeyBorders,
             onTapSpace = { onKeyPress(" ") },
             onCursorMove = onCursorMove,
-            modifier = Modifier.weight(2.45f)
+            modifier = Modifier.weight(2.6f)
         )
 
         LargeMicKey(
@@ -875,12 +975,12 @@ private fun KeyboardBottomBar(
             onMicTap = onMicTap,
             onMicHoldStart = onMicHoldStart,
             onMicHoldEnd = onMicHoldEnd,
-            modifier = Modifier.weight(1.55f)
+            modifier = Modifier.weight(1.25f)
         )
 
         Surface(
             onClick = onEnter,
-            modifier = Modifier.weight(1.15f).height(bottomHeight).testTag("kb_enter_btn"),
+            modifier = Modifier.weight(1.1f).height(bottomHeight).testTag("kb_enter_btn"),
             shape = RoundedCornerShape(10.dp),
             color = palette.primaryActionBg
         ) {
@@ -903,9 +1003,65 @@ private fun KeyboardBottomBar(
 }
 
 @Composable
+private fun GlobeLanguageKey(
+    height: Dp,
+    showBorder: Boolean,
+    onShortPress: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalKeyboardPalette.current
+    val scope = rememberCoroutineScope()
+    var pressed by remember { mutableStateOf(false) }
+    val latestShort by rememberUpdatedState(onShortPress)
+    val latestLong by rememberUpdatedState(onLongPress)
+
+    Surface(
+        modifier = modifier
+            .height(height)
+            .testTag("kb_globe_btn")
+            .semantics { contentDescription = "ভাষা পরিবর্তন (চাপুন: বাংলা/Banglish/EN, চেপে ধরুন: কিবোর্ড তালিকা)" }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    var longFired = false
+                    val lpJob = scope.launch {
+                        delay(420L)
+                        longFired = true
+                        latestLong()
+                    }
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        lpJob.cancel()
+                        pressed = false
+                    }
+                    if (!longFired) latestShort()
+                }
+            },
+        shape = RoundedCornerShape(9.dp),
+        color = if (pressed) palette.keyPressedBackground else palette.specialKeyBackground,
+        border = if (showBorder) BorderStroke(0.5.dp, palette.keyBorder) else null
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.Language,
+                contentDescription = null,
+                tint = palette.keyLabel,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SpacebarKey(
     label: String,
     height: Dp,
+    showBorder: Boolean,
     onTapSpace: () -> Unit,
     onCursorMove: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -946,7 +1102,7 @@ private fun SpacebarKey(
             },
         shape = RoundedCornerShape(10.dp),
         color = if (draggingCursor) palette.keyPressedBackground else palette.keyBackground,
-        border = BorderStroke(0.5.dp, palette.keyBorder)
+        border = if (showBorder) BorderStroke(0.5.dp, palette.keyBorder) else null
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (draggingCursor) {
@@ -1072,6 +1228,7 @@ private fun CharKey(
     spec: KeySpec,
     height: Dp,
     fontSizeSp: androidx.compose.ui.unit.TextUnit,
+    showKeyBorders: Boolean,
     showPreview: Boolean,
     onPress: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -1116,7 +1273,7 @@ private fun CharKey(
                 spec.isSpecial -> palette.specialKeyBackground
                 else -> palette.keyBackground
             },
-            border = BorderStroke(0.5.dp, palette.keyBorder)
+            border = if (showKeyBorders) BorderStroke(0.5.dp, palette.keyBorder) else null
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text(
@@ -1215,6 +1372,7 @@ private fun CharKey(
 private fun SpecialActionKey(
     onClick: () -> Unit,
     active: Boolean,
+    showBorder: Boolean,
     contentDescription: String,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
@@ -1234,7 +1392,7 @@ private fun SpecialActionKey(
             else -> palette.specialKeyBackground
         },
         contentColor = if (active) palette.primaryActionBg else palette.keyLabel,
-        border = BorderStroke(0.5.dp, palette.keyBorder)
+        border = if (showBorder) BorderStroke(0.5.dp, palette.keyBorder) else null
     ) {
         Box(contentAlignment = Alignment.Center) {
             content()
@@ -1244,6 +1402,7 @@ private fun SpecialActionKey(
 
 @Composable
 private fun BackspaceKey(
+    showBorder: Boolean,
     onBackspace: () -> Unit,
     onDeleteWord: () -> Unit,
     modifier: Modifier = Modifier
@@ -1291,7 +1450,7 @@ private fun BackspaceKey(
             },
         shape = RoundedCornerShape(9.dp),
         color = if (pressed) palette.keyPressedBackground else palette.specialKeyBackground,
-        border = BorderStroke(0.5.dp, palette.keyBorder)
+        border = if (showBorder) BorderStroke(0.5.dp, palette.keyBorder) else null
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

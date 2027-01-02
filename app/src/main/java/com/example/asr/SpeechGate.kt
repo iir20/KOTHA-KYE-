@@ -1,14 +1,17 @@
 package com.example.asr
 
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.tanh
 
 enum class SpeechGateState(val labelBn: String) {
-    LISTENING("শুরু হচ্ছে"),
-    CALIBRATING("নয়েজ পরিমাপ"),
-    WAITING_FOR_SPEECH("কথার অপেক্ষায়"),
-    SPEAKING("কথা শনাক্ত"),
-    FINISHING("শেষ হচ্ছে")
+    LISTENING("শুনছি…"),
+    CALIBRATING("নয়েজ পরিমাপ…"),
+    WAITING_FOR_SPEECH("শুনছি…"),
+    SPEAKING("কথা পাচ্ছি"),
+    FINISHING("শেষ হচ্ছে…")
 }
 
 enum class SpeechRejectReason {
@@ -20,6 +23,38 @@ enum class SpeechRejectReason {
     TAP_TRANSIENT,
     WEAK_ONE_WORD_COMMIT,
     NO_SPEECH
+}
+
+enum class SensitivityProfile(val displayBn: String, val displayEn: String, val snrOffsetDb: Float, val rmsScale: Float, val vadOffset: Float) {
+    LOW("কম (কঠোর)", "Low (strict)", +2.5f, 1.25f, +0.06f),
+    NORMAL("স্বাভাবিক", "Normal (25–45 cm)", 0f, 1.0f, 0f),
+    HIGH("বেশি (মৃদু কণ্ঠ)", "High (quiet/far)", -2.0f, 0.72f, -0.06f)
+}
+
+enum class NoiseMode(
+    val displayBn: String,
+    val displayEn: String,
+    val snrThresholdBoostDb: Float,
+    val preferHardwareNs: Boolean,
+    val floorAttenuationFactor: Float,
+    val maxGain: Float
+) {
+    QUIET_ROOM("শান্ত ঘর", "Quiet room", 0f, false, 0.35f, 6.0f),
+    FAN_WIND("ফ্যান / বাতাস", "Fan / wind", +2.5f, true, 0.20f, 4.5f),
+    STREET_MARKET("রাস্তা / বাজার", "Street / market", +3.5f, true, 0.18f, 4.0f),
+    BUS_VEHICLE("বাস / গাড়ি", "Bus / vehicle", +4.0f, true, 0.15f, 3.8f)
+}
+
+data class VoiceCalibrationData(
+    val isCalibrated: Boolean = false,
+    val noiseFloorRms: Float = 0.005f,
+    val normalSpeechRms: Float = 0.025f,
+    val recommendedGain: Float = 3.0f,
+    val calibratedAtMs: Long = 0L
+) {
+    val noiseFloorDbfs: Float get() = SpeechGate.rmsToDbfs(noiseFloorRms)
+    val normalSpeechDbfs: Float get() = SpeechGate.rmsToDbfs(normalSpeechRms)
+    val calibratedSnrDb: Float get() = SpeechGate.computeSnrDb(normalSpeechRms, max(noiseFloorRms, 0.001f))
 }
 
 enum class VadStrictness(
@@ -34,46 +69,83 @@ enum class VadStrictness(
 ) {
     STRICT(
         displayBn = "কঠোর (কম ভুল)",
-        minStartRms = 0.032f,
-        minStopRms = 0.020f,
+        minStartRms = 0.024f,
+        minStopRms = 0.015f,
         minStartSnrDb = 11.5f,
-        minStartVadScore = 0.52f,
-        minStopVadScore = 0.34f,
-        minValidSpeechMs = 420L,
-        minSpeechRatio = 0.25f
+        minStartVadScore = 0.50f,
+        minStopVadScore = 0.33f,
+        minValidSpeechMs = 380L,
+        minSpeechRatio = 0.22f
     ),
     BALANCED(
         displayBn = "স্বাভাবিক (প্রস্তাবিত)",
-        minStartRms = 0.026f,
-        minStopRms = 0.017f,
+        minStartRms = 0.012f,   // SNR-aware: allows clear normal voice at 25–45 cm!
+        minStopRms = 0.008f,
         minStartSnrDb = 9.5f,
-        minStartVadScore = 0.45f,
-        minStopVadScore = 0.30f,
-        minValidSpeechMs = 350L,
-        minSpeechRatio = 0.20f
+        minStartVadScore = 0.36f,
+        minStopVadScore = 0.24f,
+        minValidSpeechMs = 300L,
+        minSpeechRatio = 0.16f
     ),
     SENSITIVE(
         displayBn = "সংবেদনশীল (মৃদু কণ্ঠ)",
-        minStartRms = 0.019f,
-        minStopRms = 0.013f,
+        minStartRms = 0.008f,
+        minStopRms = 0.0055f,
         minStartSnrDb = 7.5f,
-        minStartVadScore = 0.38f,
-        minStopVadScore = 0.25f,
-        minValidSpeechMs = 280L,
-        minSpeechRatio = 0.16f
+        minStartVadScore = 0.30f,
+        minStopVadScore = 0.20f,
+        minValidSpeechMs = 260L,
+        minSpeechRatio = 0.14f
     )
 }
 
 data class SpeechGateConfig(
     val strictness: VadStrictness = VadStrictness.BALANCED,
+    val sensitivity: SensitivityProfile = SensitivityProfile.NORMAL,
+    val noiseMode: NoiseMode = NoiseMode.QUIET_ROOM,
+    val calibration: VoiceCalibrationData = VoiceCalibrationData(),
     val tapBlankingMs: Long = 160L,
-    val calibrationMs: Long = 350L,
+    val calibrationMs: Long = 300L,
     val consecutiveFramesToOpen: Int = 3, // ~150ms at 50ms chunks
-    val endpointSilenceMs: Long = 850L,
-    val noSpeechTimeoutMs: Long = 5500L,
-    val maxPreRollMs: Long = 500L,
+    val endpointSilenceMs: Long = 1050L,  // natural Bangla pauses won't cut mid-sentence
+    val noSpeechTimeoutMs: Long = 6000L,
+    val maxPreRollMs: Long = 600L,        // captures first syllable cleanly
     val sampleRateHz: Int = 16_000
-)
+) {
+    /**
+     * Effective SNR-aware thresholds combining strictness, sensitivity, noise mode,
+     * and optional per-device calibration. Quiet clear speech with good SNR passes!
+     */
+    fun effectiveMinStartRms(): Float {
+        val base = strictness.minStartRms * sensitivity.rmsScale
+        return if (calibration.isCalibrated) {
+            val calStart = (calibration.noiseFloorRms * 2.4f)
+                .coerceAtMost(calibration.normalSpeechRms * 0.55f)
+                .coerceAtLeast(0.006f)
+            min(base * 1.15f, calStart).coerceIn(0.006f, 0.040f)
+        } else {
+            base.coerceIn(0.006f, 0.040f)
+        }
+    }
+
+    fun effectiveMinStopRms(): Float = (effectiveMinStartRms() * 0.65f).coerceAtLeast(0.0045f)
+
+    fun effectiveMinStartSnrDb(): Float {
+        return (strictness.minStartSnrDb + sensitivity.snrOffsetDb + noiseMode.snrThresholdBoostDb)
+            .coerceIn(6.5f, 16.0f)
+    }
+
+    fun effectiveMinStartVadScore(): Float {
+        return (strictness.minStartVadScore + sensitivity.vadOffset).coerceIn(0.26f, 0.68f)
+    }
+
+    fun effectiveMinStopVadScore(): Float {
+        return (strictness.minStopVadScore + sensitivity.vadOffset * 0.7f).coerceIn(0.18f, 0.48f)
+    }
+
+    /** Hard floor below which nothing is treated as normal voice even in dead quiet rooms. */
+    fun hardNoiseFloorCeilingRms(): Float = 0.0045f
+}
 
 data class GateDecision(
     val state: SpeechGateState,
@@ -87,6 +159,8 @@ data class GateDecision(
     val speechRms: Float,
     val speechDbfs: Float,
     val snrDb: Float,
+    val appliedGain: Float,
+    val distanceHintBn: String,
     val consecutiveSpeechFrames: Int,
     val validSpeechDurationMs: Long,
     val speechRatio: Float
@@ -98,10 +172,86 @@ sealed class CommitDecision {
 }
 
 /**
+ * Adaptive Microphone Gain / AGC + Soft-Knee Limiter.
+ *
+ * - Normalizes quiet, clear speech (high SNR) at 25–45 cm to a healthy TinyASR level (~0.14 RMS).
+ * - Soft-limits loud close speech via tanh so it never clips or garbles.
+ * - NEVER amplifies silence or steady noise floor into fake speech!
+ */
+class AdaptiveGainProcessor(
+    private val targetSpeechRms: Float = 0.14f,
+    private val maxGain: Float = 6.0f,
+    private val minGain: Float = 0.65f,
+    private val floorAttenuation: Float = 0.30f
+) {
+    @Volatile
+    var currentGain: Float = 1.0f
+        private set
+
+    fun reset(initialGain: Float = 1.0f) {
+        currentGain = initialGain.coerceIn(minGain, maxGain)
+    }
+
+    /**
+     * Applies gain to [samples] (in-place) only when [isSpeechLike] is true.
+     * On non-speech / floor frames, attenuates room floor instead of boosting noise.
+     */
+    fun process(
+        samples: FloatArray,
+        count: Int,
+        frameRms: Float,
+        noiseFloorRms: Float,
+        isSpeechLike: Boolean,
+        snrDb: Float,
+        calibratedGainHint: Float? = null
+    ): Float {
+        if (count <= 0) return currentGain
+
+        val hasGoodSnr = isSpeechLike && snrDb >= 6.5f && frameRms > max(noiseFloorRms * 1.8f, 0.005f)
+        if (!hasGoodSnr) {
+            // Smoothly decay gain toward unity/gentle attenuation; NEVER boost silence!
+            currentGain = (currentGain * 0.90f + 1.0f * 0.10f).coerceIn(minGain, maxGain)
+            val gateThr = max(noiseFloorRms * 1.35f, 0.005f)
+            for (i in 0 until count) {
+                val s = samples[i]
+                if (abs(s) < gateThr) {
+                    samples[i] = s * floorAttenuation
+                }
+            }
+            return currentGain
+        }
+
+        val desiredGain = if (frameRms > 0.001f) {
+            (targetSpeechRms / frameRms).coerceIn(minGain, maxGain)
+        } else {
+            calibratedGainHint?.coerceIn(minGain, maxGain) ?: 1.0f
+        }
+        // Smooth AGC attack/release so syllables don't pump
+        val alpha = if (desiredGain < currentGain) 0.35f else 0.14f
+        currentGain = (currentGain * (1f - alpha) + desiredGain * alpha).coerceIn(minGain, maxGain)
+
+        val g = currentGain
+        for (i in 0 until count) {
+            val boosted = samples[i] * g
+            // Soft-knee limiter above 0.72 full-scale to eliminate clipping on loud close voice
+            samples[i] = if (abs(boosted) <= 0.72f) {
+                boosted
+            } else {
+                val sign = if (boosted >= 0f) 1f else -1f
+                val excess = abs(boosted) - 0.72f
+                (sign * (0.72f + 0.27f * tanh((excess / 0.27f).toDouble()).toFloat())).coerceIn(-0.99f, 0.99f)
+            }
+        }
+        return currentGain
+    }
+}
+
+/**
  * Pure Kotlin adaptive speech gate + pre-roll buffer + endpointing + post-ASR hallucination filter.
  *
- * Designed specifically to eliminate false silence commits (like "তাই।" / "তুমি" from -43.7 dBFS
- * room noise on Nothing Phone A059) while keeping normal spoken Bangla snappy and reliable.
+ * Upgraded for normal phone-holding distance (25–45 cm):
+ * - Uses VAD + SNR together (quiet clear speech well above room floor passes!)
+ * - Rejects silence, fan hum, breath, and tap transients with zero commits.
  */
 class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
 
@@ -120,12 +270,15 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
     private var firstSpeechStartMs: Long = -1L
     private var lastSpeechEndMs: Long = -1L
     private var tapTransientOnly = false
+    private var quietAttemptFrames = 0
 
     // Adaptive ambient noise floor stats
-    private var noiseFloorRms: Float = 0.008f
-    private var noiseFloorPeak: Float = 0.015f
-    private var noiseSamplesCount = 0
-    private var noiseRmsSum = 0.0
+    private var noiseFloorRms: Float = if (config.calibration.isCalibrated) {
+        config.calibration.noiseFloorRms.coerceIn(0.0015f, 0.03f)
+    } else 0.006f
+    private var noiseFloorPeak: Float = noiseFloorRms * 1.8f
+    private var noiseSamplesCount = if (config.calibration.isCalibrated) 4 else 0
+    private var noiseRmsSum = if (config.calibration.isCalibrated) noiseFloorRms.toDouble() * 4 else 0.0
 
     // Active speech energy stats
     private var speechRmsSum = 0.0
@@ -133,8 +286,16 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
     private var maxSpeechRms = 0f
     private var maxSpeechPeak = 0f
     private var maxSpeechVadScore = 0f
+    private var lastSnrDb = 0f
 
-    // Pre-roll ring buffer (stores recent float chunks before gate opens)
+    // Adaptive AGC processor
+    val agc = AdaptiveGainProcessor(
+        targetSpeechRms = 0.14f,
+        maxGain = config.noiseMode.maxGain,
+        floorAttenuation = config.noiseMode.floorAttenuationFactor
+    )
+
+    // Pre-roll ring buffer (stores raw float chunks before gate opens)
     private val preRollChunks = ArrayDeque<FloatArray>()
     private var preRollSamples = 0
     private val maxPreRollSamples = ((config.maxPreRollMs * config.sampleRateHz) / 1000L).toInt()
@@ -153,18 +314,23 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
         firstSpeechStartMs = -1L
         lastSpeechEndMs = -1L
         tapTransientOnly = false
+        quietAttemptFrames = 0
 
-        noiseFloorRms = 0.008f
-        noiseFloorPeak = 0.015f
-        noiseSamplesCount = 0
-        noiseRmsSum = 0.0
+        noiseFloorRms = if (config.calibration.isCalibrated) {
+            config.calibration.noiseFloorRms.coerceIn(0.0015f, 0.03f)
+        } else 0.006f
+        noiseFloorPeak = noiseFloorRms * 1.8f
+        noiseSamplesCount = if (config.calibration.isCalibrated) 4 else 0
+        noiseRmsSum = if (config.calibration.isCalibrated) noiseFloorRms.toDouble() * 4 else 0.0
 
         speechRmsSum = 0.0
         speechRmsCount = 0
         maxSpeechRms = 0f
         maxSpeechPeak = 0f
         maxSpeechVadScore = 0f
+        lastSnrDb = 0f
 
+        agc.reset(if (config.calibration.isCalibrated) config.calibration.recommendedGain else 1.0f)
         preRollChunks.clear()
         preRollSamples = 0
     }
@@ -192,12 +358,17 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
     fun processFrame(stats: VadFrameStats, frameDurationMs: Long): GateDecision {
         val prevElapsed = elapsedAudioMs
         elapsedAudioMs += frameDurationMs.coerceAtLeast(1L)
-        val strict = config.strictness
+
+        val minStartRms = config.effectiveMinStartRms()
+        val minStopRms = config.effectiveMinStopRms()
+        val minStartSnr = config.effectiveMinStartSnrDb()
+        val minStartVad = config.effectiveMinStartVadScore()
+        val minStopVad = config.effectiveMinStopVadScore()
 
         // 1. Ignore initial tap/click transient after pressing mic button
         if (elapsedAudioMs <= config.tapBlankingMs) {
             state = SpeechGateState.LISTENING
-            if (stats.rms >= strict.minStartRms * 1.1f || stats.peak >= 0.08f) {
+            if (stats.rms >= minStartRms * 1.4f || stats.peak >= 0.08f) {
                 tapTransientOnly = true
             }
             return buildDecision(gateOpenedNow = false, isSpeech = false, shouldStop = false, stopReason = null)
@@ -206,17 +377,34 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
         totalPostBlankMs += frameDurationMs
         totalPostBlankFrames++
 
-        val snrDb = computeSnrDb(stats.rms, max(noiseFloorRms, 0.0015f))
-        val isStrongStart = stats.rms >= strict.minStartRms &&
-            stats.vadScore >= strict.minStartVadScore &&
-            snrDb >= strict.minStartSnrDb &&
-            stats.peak >= strict.minStartRms * 1.35f
+        val snrDb = computeSnrDb(stats.rms, max(noiseFloorRms, 0.0012f))
+        lastSnrDb = snrDb
 
-        val isSustainSpeech = stats.rms >= strict.minStopRms &&
-            stats.vadScore >= strict.minStopVadScore &&
-            snrDb >= (strict.minStartSnrDb - 3.5f).coerceAtLeast(4f)
+        // SNR-aware start condition:
+        // (a) Standard speech meeting effective RMS + VAD + SNR, OR
+        // (b) Quiet clear speech (25–45 cm) well above a very low room noise floor with strong VAD
+        val standardStart = stats.rms >= minStartRms &&
+            stats.vadScore >= minStartVad &&
+            snrDb >= minStartSnr &&
+            stats.peak >= minStartRms * 1.25f
 
-        // 2. Calibration phase (still allows immediate loud speech to open gate quickly!)
+        val quietHighSnrStart = stats.rms >= (minStartRms * 0.72f).coerceAtLeast(0.006f) &&
+            stats.vadScore >= (minStartVad + 0.08f) &&
+            snrDb >= (minStartSnr + 3.0f) &&
+            stats.peak >= stats.rms * 1.30f
+
+        val isStrongStart = standardStart || quietHighSnrStart
+
+        val isSustainSpeech = stats.rms >= minStopRms &&
+            stats.vadScore >= minStopVad &&
+            snrDb >= (minStartSnr - 3.5f).coerceAtLeast(4.0f)
+
+        // Track if user sounds slightly too quiet/far (to show helpful Bangla distance hint)
+        if (!isOpen() && stats.vadScore >= minStartVad * 0.85f && !isStrongStart && stats.rms > noiseFloorRms * 1.4f) {
+            quietAttemptFrames++
+        }
+
+        // 2. Short calibration window (still allows immediate loud/clear speech to open gate)
         val inCalibrationWindow = elapsedAudioMs <= (config.tapBlankingMs + config.calibrationMs)
         if (inCalibrationWindow && !isStrongStart) {
             state = SpeechGateState.CALIBRATING
@@ -257,7 +445,6 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
         } else {
             consecutiveSpeechFrames = 0
             if (!isOpen()) {
-                // Slowly adapt ambient noise floor during non-speech
                 updateNoiseFloor(stats.rms, stats.peak)
                 state = SpeechGateState.WAITING_FOR_SPEECH
                 if (elapsedAudioMs >= config.noSpeechTimeoutMs) {
@@ -283,6 +470,9 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
      */
     fun evaluatePreCommit(): SpeechRejectReason {
         val strict = config.strictness
+        val minStartRms = config.effectiveMinStartRms()
+        val minStopRms = config.effectiveMinStopRms()
+        val minStartSnr = config.effectiveMinStartSnrDb()
         val speechRms = getMeanSpeechRms()
         val snrDb = getOverallSnrDb()
         val ratio = getSpeechRatio()
@@ -290,10 +480,12 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
         if (maxConsecutiveSpeechFrames == 0 && speechFrameCount == 0) {
             return if (tapTransientOnly) SpeechRejectReason.TAP_TRANSIENT else SpeechRejectReason.NO_SPEECH
         }
-        if (maxSpeechRms < strict.minStartRms) {
+        // Reject only if BOTH below absolute quiet floor AND below high-SNR quiet pass
+        val passedQuietHighSnr = maxSpeechRms >= (minStartRms * 0.72f).coerceAtLeast(0.006f) && snrDb >= (minStartSnr + 3.0f)
+        if (maxSpeechRms < minStartRms && !passedQuietHighSnr) {
             return SpeechRejectReason.TOO_QUIET
         }
-        if (snrDb < strict.minStartSnrDb - 1.5f) {
+        if (snrDb < minStartSnr - 1.5f) {
             return SpeechRejectReason.LOW_SNR
         }
         if (validSpeechMs < strict.minValidSpeechMs) {
@@ -303,19 +495,18 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
                 SpeechRejectReason.TOO_SHORT
             }
         }
-        if (ratio < strict.minSpeechRatio && validSpeechMs < 700L) {
+        if (ratio < strict.minSpeechRatio && validSpeechMs < 650L) {
             return SpeechRejectReason.LOW_VAD_RATIO
         }
-        // Reject tiny ultra-low energy spikes even if RMS peaked momentarily
-        if (speechRms < strict.minStopRms * 0.95f) {
+        if (speechRms < minStopRms * 0.85f && !passedQuietHighSnr) {
             return SpeechRejectReason.TOO_QUIET
         }
         return SpeechRejectReason.NONE
     }
 
     /**
-     * Post-ASR hallucination filter — specifically stops 1-word hallucinations like "তাই",
-     * "তুমি", "হ্যাঁ", "না", "আচ্ছা" on weak noise while keeping them when genuinely spoken!
+     * Post-ASR hallucination filter — blocks weak 1-word commits ("তাই", "তুমি", etc.) on noise
+     * while accepting genuinely spoken single words with strong SNR/VAD evidence.
      */
     fun evaluatePostAsr(
         transcript: String,
@@ -333,7 +524,10 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
             return CommitDecision.Reject(SpeechRejectReason.NO_SPEECH, "Empty transcript")
         }
 
-        val strict = config.strictness
+        val minStartRms = config.effectiveMinStartRms()
+        val minStopRms = config.effectiveMinStopRms()
+        val minStartSnr = config.effectiveMinStartSnrDb()
+        val minStartVad = config.effectiveMinStartVadScore()
         val speechRms = getMeanSpeechRms()
         val snrDb = getOverallSnrDb()
         val ratio = getSpeechRatio()
@@ -342,8 +536,9 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
             val single = words[0]
             val isSuspiciousShortWord = single in COMMON_SILENCE_HALLUCINATIONS
 
-            // Check word duration if TinyASR provided start/end timing
-            val timingDuration = wordTimings.firstOrNull { it.text.trimEnd('।', '.', ',', '?', '!') == single }?.durationSec
+            val timingDuration = wordTimings.firstOrNull {
+                it.text.trimEnd('।', '.', ',', '?', '!') == single
+            }?.durationSec
             if (timingDuration != null && timingDuration < 0.12f) {
                 return CommitDecision.Reject(
                     SpeechRejectReason.WEAK_ONE_WORD_COMMIT,
@@ -351,22 +546,20 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
                 )
             }
 
-            // If partials were completely empty and evidence is borderline, reject hallucination
-            if (partialEventCount == 0 && (maxSpeechRms < strict.minStartRms * 1.25f || snrDb < strict.minStartSnrDb + 2f)) {
+            if (partialEventCount == 0 && (maxSpeechRms < minStartRms * 1.15f || snrDb < minStartSnr + 3.0f)) {
                 return CommitDecision.Reject(
                     SpeechRejectReason.WEAK_ONE_WORD_COMMIT,
                     "One-word commit with no partials and weak SNR (${String.format("%.1f", snrDb)} dB)"
                 )
             }
 
-            // Suspicious short words require clearly strong evidence (never hard-blocked!)
             if (isSuspiciousShortWord) {
-                val strongEnough = validSpeechMs >= strict.minValidSpeechMs &&
-                    maxSpeechRms >= strict.minStartRms * 1.15f &&
-                    speechRms >= strict.minStopRms * 1.1f &&
-                    snrDb >= strict.minStartSnrDb + 1.0f &&
-                    maxSpeechVadScore >= strict.minStartVadScore + 0.04f &&
-                    ratio >= strict.minSpeechRatio
+                val strongEnough = validSpeechMs >= config.strictness.minValidSpeechMs &&
+                    (maxSpeechRms >= minStartRms * 1.05f || snrDb >= minStartSnr + 3.5f) &&
+                    speechRms >= minStopRms * 0.95f &&
+                    snrDb >= minStartSnr + 1.0f &&
+                    maxSpeechVadScore >= minStartVad + 0.05f &&
+                    ratio >= config.strictness.minSpeechRatio
                 if (!strongEnough) {
                     return CommitDecision.Reject(
                         SpeechRejectReason.WEAK_ONE_WORD_COMMIT,
@@ -380,30 +573,36 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
     }
 
     /**
-     * Gentle software noise gate for MIC fallback — attenuates room floor ONLY,
-     * never amplifies silence into fake speech.
+     * Gentle software noise gate for MIC fallback — attenuates floor only, never amplifies silence.
      */
     fun applyGentleNoiseGate(samples: FloatArray, count: Int) {
-        val gateThreshold = max(noiseFloorRms * 1.25f, 0.006f)
+        val gateThreshold = max(noiseFloorRms * 1.25f, 0.005f)
+        val factor = config.noiseMode.floorAttenuationFactor
         for (i in 0 until count) {
             val s = samples[i]
-            val absS = if (s < 0f) -s else s
-            if (absS < gateThreshold) {
-                samples[i] = s * 0.25f
+            if (abs(s) < gateThreshold) {
+                samples[i] = s * factor
             }
+        }
+    }
+
+    private fun computeDistanceHintBn(): String {
+        return when {
+            state == SpeechGateState.SPEAKING -> "কথা পাচ্ছি"
+            quietAttemptFrames >= 4 -> "আরেকটু কাছে/জোরে বলুন"
+            state == SpeechGateState.FINISHING && maxConsecutiveSpeechFrames == 0 -> "কোনো কথা শোনা যায়নি"
+            else -> "শুনছি…"
         }
     }
 
     private fun updateNoiseFloor(rms: Float, peak: Float) {
         if (rms <= 0f) return
-        // Ignore loud sudden bumps while estimating baseline ambient noise
-        if (noiseSamplesCount >= 4 && rms > noiseFloorRms * 3.0f) return
+        if (noiseSamplesCount >= 4 && rms > noiseFloorRms * 2.8f) return
         noiseRmsSum += rms
         noiseSamplesCount++
         val avg = (noiseRmsSum / noiseSamplesCount).toFloat()
-        // Exponential smoothing keeps rolling floor responsive to fans/AC
         noiseFloorRms = if (noiseSamplesCount <= 6) avg else (noiseFloorRms * 0.85f + rms * 0.15f)
-        if (peak > noiseFloorPeak && peak < config.strictness.minStartRms * 1.5f) {
+        if (peak > noiseFloorPeak && peak < config.effectiveMinStartRms() * 1.4f) {
             noiseFloorPeak = noiseFloorPeak * 0.8f + peak * 0.2f
         }
     }
@@ -413,10 +612,12 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
     fun getMeanSpeechRms(): Float = if (speechRmsCount > 0) (speechRmsSum / speechRmsCount).toFloat() else 0f
     fun getMaxSpeechRms(): Float = maxSpeechRms
     fun getSpeechDbfs(): Float = rmsToDbfs(max(getMeanSpeechRms(), maxSpeechRms * 0.7f))
-    fun getOverallSnrDb(): Float = computeSnrDb(maxSpeechRms, max(noiseFloorRms, 0.0015f))
+    fun getOverallSnrDb(): Float = computeSnrDb(maxSpeechRms, max(noiseFloorRms, 0.0012f))
     fun getValidSpeechMs(): Long = validSpeechMs
     fun getSpeechRatio(): Float = if (totalPostBlankFrames > 0) speechFrameCount.toFloat() / totalPostBlankFrames else 0f
     fun getMaxConsecutiveSpeechFrames(): Int = maxConsecutiveSpeechFrames
+    fun getAppliedGain(): Float = agc.currentGain
+    fun getDistanceHintBn(): String = computeDistanceHintBn()
 
     private fun buildDecision(
         gateOpenedNow: Boolean,
@@ -435,7 +636,9 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
             noiseFloorDbfs = rmsToDbfs(noiseFloorRms),
             speechRms = maxSpeechRms,
             speechDbfs = getSpeechDbfs(),
-            snrDb = getOverallSnrDb(),
+            snrDb = lastSnrDb,
+            appliedGain = agc.currentGain,
+            distanceHintBn = computeDistanceHintBn(),
             consecutiveSpeechFrames = consecutiveSpeechFrames,
             validSpeechDurationMs = validSpeechMs,
             speechRatio = getSpeechRatio()
@@ -454,6 +657,20 @@ class SpeechGate(private val config: SpeechGateConfig = SpeechGateConfig()) {
         fun computeSnrDb(signalRms: Float, floorRms: Float): Float {
             if (signalRms <= 1e-6f || floorRms <= 1e-6f) return 0f
             return (20.0 * log10((signalRms / floorRms).toDouble())).toFloat().coerceIn(-20f, 60f)
+        }
+
+        /** Computes recommended calibration data from silence RMS & normal-voice RMS samples. */
+        fun buildCalibration(noiseFloorRms: Float, normalSpeechRms: Float): VoiceCalibrationData {
+            val safeFloor = noiseFloorRms.coerceIn(0.001f, 0.04f)
+            val safeSpeech = normalSpeechRms.coerceAtLeast(safeFloor * 2.0f).coerceIn(0.008f, 0.45f)
+            val gain = (0.14f / safeSpeech).coerceIn(0.75f, 6.0f)
+            return VoiceCalibrationData(
+                isCalibrated = true,
+                noiseFloorRms = safeFloor,
+                normalSpeechRms = safeSpeech,
+                recommendedGain = gain,
+                calibratedAtMs = System.currentTimeMillis()
+            )
         }
     }
 }

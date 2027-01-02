@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DictionaryWord::class, ClipboardItem::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class KothaKeyDatabase : RoomDatabase() {
@@ -32,6 +32,15 @@ abstract class KothaKeyDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `clipboard_items` ADD COLUMN `itemType` TEXT NOT NULL DEFAULT 'TEXT'")
+                db.execSQL("ALTER TABLE `clipboard_items` ADD COLUMN `imagePath` TEXT")
+                db.execSQL("ALTER TABLE `clipboard_items` ADD COLUMN `mimeType` TEXT")
+                db.execSQL("ALTER TABLE `clipboard_items` ADD COLUMN `sourceLabel` TEXT")
+            }
+        }
+
         @Volatile
         private var instance: KothaKeyDatabase? = null
 
@@ -41,7 +50,7 @@ abstract class KothaKeyDatabase : RoomDatabase() {
                     context.applicationContext,
                     KothaKeyDatabase::class.java,
                     "kothakey_local.db"
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
         }
     }

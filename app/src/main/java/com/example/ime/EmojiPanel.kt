@@ -53,6 +53,7 @@ fun EmojiPanel(
     panelHeight: Dp,
     returnLabel: String,
     onEmojiInsert: (String) -> Unit,
+    onClearRecents: () -> Unit = {},
     onBackspace: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -61,10 +62,15 @@ fun EmojiPanel(
     var activeCategory by remember { mutableStateOf(EmojiCategory.RECENT) }
     var searchQuery by remember { mutableStateOf("") }
     var skinPickerFor by remember { mutableStateOf<EmojiEntry?>(null) }
+    val glyphPaint = remember { android.graphics.Paint() }
 
     val displayed = remember(activeCategory, searchQuery, recentEmojis) {
-        if (searchQuery.isNotBlank()) EmojiCatalog.search(searchQuery)
+        val raw = if (searchQuery.isNotBlank()) EmojiCatalog.search(searchQuery)
         else EmojiCatalog.getEntriesForCategory(activeCategory, recentEmojis)
+        // Skip unsupported tofu glyphs on older system emoji fonts
+        raw.filter { entry ->
+            runCatching { glyphPaint.hasGlyph(entry.char) }.getOrDefault(true)
+        }
     }
 
     Column(
@@ -229,11 +235,26 @@ fun EmojiPanel(
                     Text(returnLabel, style = MaterialTheme.typography.labelLarge, color = palette.keyLabel)
                 }
             }
-            Text(
-                text = "স্কিন টোনের জন্য চেপে ধরুন",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.keySubLabel
-            )
+            if (activeCategory == EmojiCategory.RECENT && recentEmojis.isNotEmpty() && searchQuery.isBlank()) {
+                Surface(
+                    onClick = onClearRecents,
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.specialKeyBackground
+                ) {
+                    Text(
+                        text = "সাম্প্রতিক মুছুন",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.keySubLabel,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "স্কিন টোনের জন্য চেপে ধরুন",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.keySubLabel
+                )
+            }
             IconButton(onClick = onBackspace) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Backspace,

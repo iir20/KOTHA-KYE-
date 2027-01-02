@@ -8,7 +8,7 @@ class KothaKeyContainer private constructor(context: Context) {
     private val appContext = context.applicationContext
     val database: KothaKeyDatabase = KothaKeyDatabase.getInstance(appContext)
     val dictionaryRepository: DictionaryRepository = DictionaryRepository(database.dictionaryDao())
-    val clipboardRepository: ClipboardRepository = ClipboardRepository(database.clipboardDao())
+    val clipboardRepository: ClipboardRepository = ClipboardRepository(database.clipboardDao(), appContext)
     val settingsRepository: SettingsRepository = SettingsRepository(appContext)
     val tinyAsrEngine: TinyAsrEngine = TinyAsrEngine(appContext)
 

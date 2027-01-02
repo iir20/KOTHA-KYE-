@@ -1,6 +1,8 @@
 package com.example.data
 
 import com.example.asr.AudioSourcePreference
+import com.example.asr.NoiseMode
+import com.example.asr.SensitivityProfile
 import com.example.asr.VadStrictness
 import com.example.data.db.DictionaryWord
 import org.json.JSONArray
@@ -44,6 +46,11 @@ object LocalBackupManager {
             put("englishWordMode", settings.englishWordMode.name)
             put("audioSourcePreference", settings.audioSourcePreference.name)
             put("vadStrictness", settings.vadStrictness.name)
+            put("sensitivityProfile", settings.sensitivityProfile.name)
+            put("noiseMode", settings.noiseMode.name)
+            put("showKeyBorders", settings.showKeyBorders)
+            put("elderVoiceMode", settings.elderVoiceMode)
+            put("longDictationMode", settings.longDictationMode)
             put("accessibilityLargeMode", settings.accessibilityLargeMode)
             put("clipboardEnabled", settings.clipboardEnabled)
             put("clipboardMaxItems", settings.clipboardMaxItems)
@@ -103,6 +110,11 @@ object LocalBackupManager {
             englishWordMode = enumOr(s.optString("englishWordMode"), EnglishWordMode.KEEP_ENGLISH),
             audioSourcePreference = enumOr(s.optString("audioSourcePreference"), AudioSourcePreference.AUTO),
             vadStrictness = enumOr(s.optString("vadStrictness"), VadStrictness.BALANCED),
+            sensitivityProfile = enumOr(s.optString("sensitivityProfile"), SensitivityProfile.NORMAL),
+            noiseMode = enumOr(s.optString("noiseMode"), NoiseMode.QUIET_ROOM),
+            showKeyBorders = s.optBoolean("showKeyBorders", true),
+            elderVoiceMode = s.optBoolean("elderVoiceMode", false),
+            longDictationMode = s.optBoolean("longDictationMode", false),
             accessibilityLargeMode = s.optBoolean("accessibilityLargeMode", false),
             clipboardEnabled = s.optBoolean("clipboardEnabled", true),
             clipboardMaxItems = s.optInt("clipboardMaxItems", 30).coerceIn(5, 100),

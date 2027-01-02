@@ -147,8 +147,13 @@ data class DictationMetrics(
     val speechRms: Float = 0f,
     val speechDbfs: Float = -96f,
     val snrDb: Float = 0f,
+    val appliedGain: Float = 1.0f,
+    val noiseMode: NoiseMode = NoiseMode.QUIET_ROOM,
+    val sensitivityProfile: SensitivityProfile = SensitivityProfile.NORMAL,
+    val isCalibrated: Boolean = false,
+    val distanceHintBn: String = "",
     val gateState: SpeechGateState = SpeechGateState.LISTENING,
-    val vadThreshold: Float = 0.45f,
+    val vadThreshold: Float = 0.36f,
     val consecutiveSpeechFrames: Int = 0,
     val validSpeechDurationMs: Long = 0L,
     val speechRatio: Float = 0f,
@@ -176,9 +181,10 @@ data class DictationMetrics(
         appendLine("Model File: ${modelInfo.modelFilePath ?: "missing"} (${modelInfo.actualModelBytes} B)")
         appendLine("VAD File: ${modelInfo.vadFilePath ?: "none"} (${modelInfo.actualVadBytes} B)")
         appendLine("Audio Source: $audioSourceUsed (fallbackToMic=$fellBackToMicSource, effects=$audioEffectsInfo)")
+        appendLine("Voice Profile: sensitivity=$sensitivityProfile noiseMode=$noiseMode calibrated=$isCalibrated")
         appendLine("Format: ${sampleRateHz} Hz, MONO, PCM_16BIT, buffer=${bufferSizeBytes} B")
         appendLine("Samples Read: $totalSamplesRead (nonZero=$nonZeroSamples, readErrors=$readErrorCount, lastErr=$lastReadErrorCode)")
-        appendLine(String.format("Signal: maxRMS=%.4f peak=%.4f lastDb=%.1f dBFS vadScore=%.2f (thresh=%.2f)", maxRms, peakAmplitude, lastDbfs, vadScore, vadThreshold))
+        appendLine(String.format("Signal: maxRMS=%.4f peak=%.4f lastDb=%.1f dBFS vadScore=%.2f (thresh=%.2f) gain=%.2fx", maxRms, peakAmplitude, lastDbfs, vadScore, vadThreshold, appliedGain))
         appendLine(String.format("Noise Floor: %.4f RMS (%.1f dBFS) | Speech: %.4f RMS (%.1f dBFS) | SNR: %.1f dB", noiseFloorRms, noiseFloorDbfs, speechRms, speechDbfs, snrDb))
         appendLine(String.format("Speech Gate: state=%s valid=%dms ratio=%.2f consec=%d frames=%d/%d", gateState, validSpeechDurationMs, speechRatio, consecutiveSpeechFrames, speechFrames, totalFrames))
         appendLine("Reject Reason: $rejectReason" + if (rejectedCandidateText.isNotBlank()) " (discarded len=${rejectedCandidateText.length})" else "")

@@ -38,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.asr.AudioSourcePreference
+import com.example.asr.NoiseMode
+import com.example.asr.SensitivityProfile
 import com.example.asr.TinyAsrModelInfo
 import com.example.asr.VadStrictness
 import com.example.data.AccentTheme
@@ -77,6 +79,15 @@ fun SettingsScreen(
     onEnglishWordModeChange: (EnglishWordMode) -> Unit,
     onAudioSourceChange: (AudioSourcePreference) -> Unit,
     onVadStrictnessChange: (VadStrictness) -> Unit,
+    onSensitivityProfileChange: (SensitivityProfile) -> Unit,
+    onNoiseModeChange: (NoiseMode) -> Unit,
+    onShowKeyBordersChange: (Boolean) -> Unit,
+    onElderVoiceModeChange: (Boolean) -> Unit,
+    onLongDictationModeChange: (Boolean) -> Unit,
+    calibrationUiState: CalibrationUiState,
+    onStartNoiseCalibration: () -> Unit,
+    onStartSpeechCalibration: () -> Unit,
+    onResetCalibration: () -> Unit,
     onAccessibilityModeChange: (Boolean) -> Unit,
     onClipboardEnabledChange: (Boolean) -> Unit,
     onClipboardMaxItemsChange: (Int) -> Unit,
@@ -181,6 +192,22 @@ fun SettingsScreen(
                         )
                     }
                 }
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "কী বর্ডার দেখান",
+                    subtitleEn = "Show subtle border around each key for sharper separation",
+                    checked = settings.showKeyBorders,
+                    testTag = "key_borders_switch",
+                    onCheckedChange = onShowKeyBordersChange
+                )
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "বয়স্ক ও সহজ ভয়েস মোড",
+                    subtitleEn = "Elder Voice Mode: huge mic button & simple layout",
+                    checked = settings.elderVoiceMode,
+                    testTag = "elder_voice_switch",
+                    onCheckedChange = onElderVoiceModeChange
+                )
                 SectionDivider()
                 SwitchSettingRow(
                     titleBn = "বড় টেক্সট ও সহজ মোড",
@@ -332,6 +359,44 @@ fun SettingsScreen(
                         )
                     }
                 }
+                SectionDivider()
+                ChipSettingRow("মাইক সংবেদনশীলতা (দূরত্ব)", "Normal works at 25–45 cm with adaptive AGC") {
+                    SensitivityProfile.entries.forEach { prof ->
+                        FilterChip(
+                            selected = settings.sensitivityProfile == prof,
+                            onClick = { onSensitivityProfileChange(prof) },
+                            label = { Text(prof.displayBn) },
+                            modifier = Modifier.testTag("sensitivity_chip_${prof.name.lowercase()}")
+                        )
+                    }
+                }
+                SectionDivider()
+                ChipSettingRow("পরিবেশের নয়েজ মোড", "Adjusts SNR gate & hardware NS/AEC for your surroundings") {
+                    NoiseMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.noiseMode == mode,
+                            onClick = { onNoiseModeChange(mode) },
+                            label = { Text(mode.displayBn) },
+                            modifier = Modifier.testTag("noise_mode_chip_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+                SectionDivider()
+                SwitchSettingRow(
+                    titleBn = "দীর্ঘ ডিকটেশন মোড",
+                    subtitleEn = "Prefer sustained listening for longer paragraphs",
+                    checked = settings.longDictationMode,
+                    testTag = "long_dictation_switch",
+                    onCheckedChange = onLongDictationModeChange
+                )
+                SectionDivider()
+                VoiceCalibrationBlock(
+                    calibration = settings.voiceCalibration,
+                    uiState = calibrationUiState,
+                    onStartNoiseStep = onStartNoiseCalibration,
+                    onStartSpeechStep = onStartSpeechCalibration,
+                    onReset = onResetCalibration
+                )
                 SectionDivider()
                 ChipSettingRow("সংখ্যা ফরম্যাট", "How spoken Bangla numbers are written") {
                     NumberFormatMode.entries.forEach { mode ->

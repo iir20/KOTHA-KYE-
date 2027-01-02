@@ -202,4 +202,92 @@ class SpeechGateTest {
         assertEquals("Strong speech sample must remain untouched", 0.08f, samples[2], 1e-6f)
         assertEquals("Strong negative speech sample must remain untouched", -0.05f, samples[3], 1e-6f)
     }
+
+    @Test
+    fun quietClearVoiceAtNormalDistance_opensGateAndAgcBoostsCleanly() {
+        val gate = SpeechGate(
+            SpeechGateConfig(
+                strictness = VadStrictness.BALANCED,
+                sensitivity = com.example.asr.SensitivityProfile.NORMAL,
+                noiseMode = com.example.asr.NoiseMode.QUIET_ROOM
+            )
+        )
+        // Very quiet room floor ~0.003 RMS
+        repeat(10) {
+            gate.processFrame(frame(rms = 0.003f, peak = 0.006f, vadScore = 0.05f, isSpeech = false), 50L)
+        }
+        // Clear normal voice at 30–45 cm: RMS=0.014, SNR=13.4 dB, VAD=0.52
+        var opened = false
+        repeat(12) {
+            val d = gate.processFrame(frame(rms = 0.014f, peak = 0.030f, vadScore = 0.52f, isSpeech = true), 50L)
+            if (d.gateOpenedNow) opened = true
+        }
+        assertTrue("Clear 30–45 cm voice with strong SNR must open gate", opened)
+
+        val buf = FloatArray(800) { if (it % 2 == 0) 0.014f else -0.014f }
+        val gain = gate.agc.process(
+            samples = buf,
+            count = buf.size,
+            frameRms = 0.014f,
+            noiseFloorRms = 0.003f,
+            isSpeechLike = true,
+            snrDb = 13.4f
+        )
+        assertTrue("AGC should boost quiet clear speech (> 1.2x)", gain > 1.2f)
+        assertTrue("Boosted samples must remain unclipped", buf.all { kotlin.math.abs(it) < 0.995f })
+
+        val decision = gate.evaluatePostAsr(
+            transcript = "আমি বাংলায় কথা বলছি",
+            partialEventCount = 2,
+            wordTimings = listOf(AsrWordTiming("আমি", 0.1f, 0.3f))
+        )
+        assertEquals(CommitDecision.Accept, decision)
+    }
+
+    @Test
+    fun adaptiveGainProcessor_softLimitsLoudCloseSpeech_andNeverAmplifiesSilence() {
+        val agc = com.example.asr.AdaptiveGainProcessor(targetSpeechRms = 0.14f, maxGain = 6.0f)
+
+        // 1. Silence must NEVER be amplified
+        val silence = floatArrayOf(0.002f, -0.0015f, 0.001f, -0.002f)
+        agc.process(
+            samples = silence,
+            count = silence.size,
+            frameRms = 0.002f,
+            noiseFloorRms = 0.002f,
+            isSpeechLike = false,
+            snrDb = 0f
+        )
+        assertTrue("Silence must be attenuated or kept low", kotlin.math.abs(silence[0]) < 0.002f)
+
+        // 2. Loud close voice should be soft-limited without exceeding +/- 0.99
+        agc.reset(initialGain = 2.0f)
+        val loud = floatArrayOf(0.95f, -0.95f, 0.85f, -0.88f)
+        agc.process(
+            samples = loud,
+            count = loud.size,
+            frameRms = 0.90f,
+            noiseFloorRms = 0.004f,
+            isSpeechLike = true,
+            snrDb = 47f
+        )
+        assertTrue("Soft-knee limiter must prevent clipping", loud.all { kotlin.math.abs(it) <= 0.99f })
+    }
+
+    @Test
+    fun buildCalibration_producesBoundedGainAndCorrectSnr() {
+        val cal = SpeechGate.buildCalibration(noiseFloorRms = 0.004f, normalSpeechRms = 0.020f)
+        assertTrue(cal.isCalibrated)
+        assertTrue("Recommended gain should boost 0.020 RMS toward 0.14", cal.recommendedGain in 5.0f..6.0f)
+        assertTrue("Calibrated SNR should be around 14 dB", cal.calibratedSnrDb in 13.0f..15.0f)
+    }
+
+    @Test
+    fun fanWindNoiseMode_requiresHigherSnrThanQuietRoom() {
+        val quiet = SpeechGateConfig(noiseMode = com.example.asr.NoiseMode.QUIET_ROOM)
+        val fan = SpeechGateConfig(noiseMode = com.example.asr.NoiseMode.FAN_WIND)
+        val street = SpeechGateConfig(noiseMode = com.example.asr.NoiseMode.STREET_MARKET)
+        assertTrue(fan.effectiveMinStartSnrDb() > quiet.effectiveMinStartSnrDb())
+        assertTrue(street.effectiveMinStartSnrDb() > fan.effectiveMinStartSnrDb())
+    }
 }

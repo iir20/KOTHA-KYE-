@@ -13,6 +13,8 @@ sealed class ProcessedUtterance {
     data object DeleteLastWord : ProcessedUtterance()
     data object DeleteLastLine : ProcessedUtterance()
     data object RequestClearConfirmation : ProcessedUtterance()
+    data object UndoLastDictation : ProcessedUtterance()
+    data object RedoLastDictation : ProcessedUtterance()
     data object Empty : ProcessedUtterance()
 }
 
@@ -26,10 +28,18 @@ object BanglaTextProcessor {
 
     private val punctuationCommands: List<Pair<String, String>> = listOf(
         "প্রশ্নবোধক চিহ্ন" to "?",
+        "প্রশ্নবোধক" to "?",
+        "বিস্ময়বোধক চিহ্ন" to "!",
+        "বিস্ময়বোধক" to "!",
         "বিস্ময় চিহ্ন" to "!",
         "বিস্ময় চিহ্ন" to "!",
+        "নতুন প্যারাগ্রাফ" to "\n\n",
         "নতুন অনুচ্ছেদ" to "\n\n",
         "নতুন লাইন" to "\n",
+        "উদ্ধৃতি শুরু" to "“",
+        "উদ্ধৃতি শেষ" to "”",
+        "সেমিকোলন" to ";",
+        "কোলন" to ":",
         "দাঁড়ি" to "।",
         "দাড়ি" to "।",
         "কমা" to ","
@@ -51,6 +61,17 @@ object BanglaTextProcessor {
         "সব মুছে ফেলো",
         "সব মুছো",
         "পুরোটা মুছে ফেলো"
+    )
+
+    private val undoCommands = setOf(
+        "আগেরটা ফেরত আনো",
+        "পূর্বেরটা ফেরত আনো",
+        "আনডু"
+    )
+
+    private val redoCommands = setOf(
+        "আবার লেখো",
+        "পুনরায় লেখো"
     )
 
     // Spoken common Bangla number words (0..20, tens, hundred)
@@ -128,6 +149,8 @@ object BanglaTextProcessor {
         if (normalizedCmd in deleteLastWordCommands) return ProcessedUtterance.DeleteLastWord
         if (normalizedCmd in deleteLastLineCommands) return ProcessedUtterance.DeleteLastLine
         if (normalizedCmd in clearAllCommands) return ProcessedUtterance.RequestClearConfirmation
+        if (normalizedCmd in undoCommands) return ProcessedUtterance.UndoLastDictation
+        if (normalizedCmd in redoCommands) return ProcessedUtterance.RedoLastDictation
 
         var text = trimmed
 
@@ -135,7 +158,8 @@ object BanglaTextProcessor {
             for ((phrase, symbol) in punctuationCommands) {
                 text = text.replace(phrase, symbol)
             }
-            text = text.replace(Regex("\\s+([,।?!])"), "$1")
+            text = text.replace(Regex("\\s+([,।?!:;”])"), "$1")
+            text = text.replace(Regex("“\\s+"), "“")
             text = text.replace(Regex(" *\\n *"), "\n")
         }
 

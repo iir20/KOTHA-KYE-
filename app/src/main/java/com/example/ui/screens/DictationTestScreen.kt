@@ -283,7 +283,9 @@ fun DictationTestScreen(
                     Text(
                         text = when {
                             dictationState.isLoadingModel -> "TinyASR বাংলা মডেল লোড হচ্ছে..."
-                            dictationState.isRecording -> dictationState.partialText.ifBlank { "শুনছি... (কথা বলুন)" }
+                            dictationState.isRecording -> dictationState.partialText.ifBlank {
+                                dictationState.distanceHintBn.ifBlank { "শুনছি…" }
+                            }
                             dictationState.isProcessing -> "প্রক্রিয়াকরণ হচ্ছে..."
                             dictationState.showSuccessFlash -> "ভয়েস টেক্সট সফলভাবে যুক্ত হয়েছে"
                             else -> "বলতে ট্যাপ করুন বা চেপে ধরুন"
@@ -330,7 +332,13 @@ fun DictationTestScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = String.format("%.1f dBFS · SNR %.1f dB · VAD %.2f", dictationState.currentDbfs, dictationState.currentSnrDb, dictationState.currentVadScore),
+                            text = String.format(
+                                "%.1f dBFS · SNR %.1f dB · গেন %.1fx · VAD %.2f",
+                                dictationState.currentDbfs,
+                                dictationState.currentSnrDb,
+                                dictationState.currentGain,
+                                dictationState.currentVadScore
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -489,6 +497,18 @@ fun DictationTestScreen(
                             Modifier.weight(1f)
                         )
                     }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            "AGC Gain / Distance",
+                            String.format("%.1fx · %s", m.appliedGain, m.distanceHintBn.ifBlank { "—" }),
+                            Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            "Profile / Noise / Cal",
+                            "${m.sensitivityProfile.name} · ${m.noiseMode.name} · ${if (m.isCalibrated) "CAL" else "AUTO"}",
+                            Modifier.weight(1f)
+                        )
+                    }
 
                     if (m.lastRawEventSnippet.isNotBlank() || m.finishRawEventSnippet.isNotBlank()) {
                         Surface(
@@ -534,12 +554,17 @@ fun DictationTestScreen(
                 val commands = listOf(
                     "কমা → ,",
                     "দাঁড়ি → ।",
-                    "প্রশ্নবোধক চিহ্ন → ?",
-                    "বিস্ময় চিহ্ন → !",
+                    "প্রশ্নবোধক → ?",
+                    "বিস্ময়বোধক → !",
+                    "কোলন → :",
+                    "সেমিকোলন → ;",
+                    "উদ্ধৃতি শুরু/শেষ → “ ”",
                     "নতুন লাইন → ↵",
-                    "নতুন অনুচ্ছেদ → ↵↵",
+                    "নতুন প্যারাগ্রাফ → ↵↵",
                     "শেষ শব্দটা মুছো",
                     "শেষ লাইনটা মুছো",
+                    "আগেরটা ফেরত আনো",
+                    "আবার লেখো",
                     "সব মুছে ফেলো"
                 )
                 FlowRow(
@@ -561,6 +586,15 @@ fun DictationTestScreen(
                     }
                 }
             }
+        }
+
+        // Offline deterministic Smart Text Tools preview
+        item {
+            SmartToolsPreviewCard(
+                inputText = testInputText,
+                onApplyText = onTextChange,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp)
+            )
         }
 
         item { Spacer(Modifier.height(16.dp)) }

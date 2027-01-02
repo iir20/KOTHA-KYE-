@@ -6,11 +6,16 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.asr.AudioSourcePreference
+import com.example.asr.NoiseMode
+import com.example.asr.SensitivityProfile
 import com.example.asr.VadStrictness
+import com.example.asr.VoiceCalibrationData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -42,6 +47,16 @@ class SettingsRepository(private val context: Context) {
         val ENGLISH_WORD_MODE = stringPreferencesKey("english_word_mode")
         val AUDIO_SOURCE_PREF = stringPreferencesKey("audio_source_pref")
         val VAD_STRICTNESS = stringPreferencesKey("vad_strictness")
+        val SENSITIVITY_PROFILE = stringPreferencesKey("sensitivity_profile")
+        val NOISE_MODE = stringPreferencesKey("noise_mode")
+        val CAL_IS_CALIBRATED = booleanPreferencesKey("cal_is_calibrated")
+        val CAL_NOISE_FLOOR_RMS = floatPreferencesKey("cal_noise_floor_rms")
+        val CAL_SPEECH_RMS = floatPreferencesKey("cal_speech_rms")
+        val CAL_GAIN = floatPreferencesKey("cal_gain")
+        val CAL_TIME_MS = longPreferencesKey("cal_time_ms")
+        val SHOW_KEY_BORDERS = booleanPreferencesKey("show_key_borders")
+        val ELDER_VOICE_MODE = booleanPreferencesKey("elder_voice_mode")
+        val LONG_DICTATION_MODE = booleanPreferencesKey("long_dictation_mode")
         val ACCESSIBILITY_LARGE = booleanPreferencesKey("accessibility_large_mode")
         val CLIPBOARD_ENABLED = booleanPreferencesKey("clipboard_enabled")
         val CLIPBOARD_MAX_ITEMS = intPreferencesKey("clipboard_max_items")
@@ -73,6 +88,18 @@ class SettingsRepository(private val context: Context) {
             englishWordMode = prefs[Keys.ENGLISH_WORD_MODE].toEnumOrDefault(EnglishWordMode.KEEP_ENGLISH),
             audioSourcePreference = prefs[Keys.AUDIO_SOURCE_PREF].toEnumOrDefault(AudioSourcePreference.AUTO),
             vadStrictness = prefs[Keys.VAD_STRICTNESS].toEnumOrDefault(VadStrictness.BALANCED),
+            sensitivityProfile = prefs[Keys.SENSITIVITY_PROFILE].toEnumOrDefault(SensitivityProfile.NORMAL),
+            noiseMode = prefs[Keys.NOISE_MODE].toEnumOrDefault(NoiseMode.QUIET_ROOM),
+            voiceCalibration = VoiceCalibrationData(
+                isCalibrated = prefs[Keys.CAL_IS_CALIBRATED] ?: false,
+                noiseFloorRms = prefs[Keys.CAL_NOISE_FLOOR_RMS] ?: 0.005f,
+                normalSpeechRms = prefs[Keys.CAL_SPEECH_RMS] ?: 0.025f,
+                recommendedGain = prefs[Keys.CAL_GAIN] ?: 3.0f,
+                calibratedAtMs = prefs[Keys.CAL_TIME_MS] ?: 0L
+            ),
+            showKeyBorders = prefs[Keys.SHOW_KEY_BORDERS] ?: true,
+            elderVoiceMode = prefs[Keys.ELDER_VOICE_MODE] ?: false,
+            longDictationMode = prefs[Keys.LONG_DICTATION_MODE] ?: false,
             accessibilityLargeMode = prefs[Keys.ACCESSIBILITY_LARGE] ?: false,
             clipboardEnabled = prefs[Keys.CLIPBOARD_ENABLED] ?: true,
             clipboardMaxItems = prefs[Keys.CLIPBOARD_MAX_ITEMS] ?: 30,
@@ -106,11 +133,31 @@ class SettingsRepository(private val context: Context) {
     suspend fun setEnglishWordMode(value: EnglishWordMode) = edit { it[Keys.ENGLISH_WORD_MODE] = value.name }
     suspend fun setAudioSourcePreference(value: AudioSourcePreference) = edit { it[Keys.AUDIO_SOURCE_PREF] = value.name }
     suspend fun setVadStrictness(value: VadStrictness) = edit { it[Keys.VAD_STRICTNESS] = value.name }
+    suspend fun setSensitivityProfile(value: SensitivityProfile) = edit { it[Keys.SENSITIVITY_PROFILE] = value.name }
+    suspend fun setNoiseMode(value: NoiseMode) = edit { it[Keys.NOISE_MODE] = value.name }
+    suspend fun setVoiceCalibration(data: VoiceCalibrationData) = edit { prefs ->
+        prefs[Keys.CAL_IS_CALIBRATED] = data.isCalibrated
+        prefs[Keys.CAL_NOISE_FLOOR_RMS] = data.noiseFloorRms
+        prefs[Keys.CAL_SPEECH_RMS] = data.normalSpeechRms
+        prefs[Keys.CAL_GAIN] = data.recommendedGain
+        prefs[Keys.CAL_TIME_MS] = data.calibratedAtMs
+    }
+    suspend fun resetVoiceCalibration() = edit { prefs ->
+        prefs.remove(Keys.CAL_IS_CALIBRATED)
+        prefs.remove(Keys.CAL_NOISE_FLOOR_RMS)
+        prefs.remove(Keys.CAL_SPEECH_RMS)
+        prefs.remove(Keys.CAL_GAIN)
+        prefs.remove(Keys.CAL_TIME_MS)
+    }
+    suspend fun setShowKeyBorders(value: Boolean) = edit { it[Keys.SHOW_KEY_BORDERS] = value }
+    suspend fun setElderVoiceMode(value: Boolean) = edit { it[Keys.ELDER_VOICE_MODE] = value }
+    suspend fun setLongDictationMode(value: Boolean) = edit { it[Keys.LONG_DICTATION_MODE] = value }
     suspend fun setAccessibilityLargeMode(value: Boolean) = edit { it[Keys.ACCESSIBILITY_LARGE] = value }
     suspend fun setClipboardEnabled(value: Boolean) = edit { it[Keys.CLIPBOARD_ENABLED] = value }
     suspend fun setClipboardMaxItems(value: Int) = edit { it[Keys.CLIPBOARD_MAX_ITEMS] = value.coerceIn(5, 100) }
     suspend fun setClipboardAutoClearHours(value: Int) = edit { it[Keys.CLIPBOARD_AUTO_CLEAR_HOURS] = value.coerceAtLeast(0) }
     suspend fun setLastDictatedSentence(value: String) = edit { it[Keys.LAST_DICTATED] = value.take(240) }
+    suspend fun clearRecentEmojis() = edit { it.remove(Keys.RECENT_EMOJIS) }
 
     suspend fun recordRecentEmoji(emoji: String, maxCount: Int = 24) = edit { prefs ->
         val current = prefs[Keys.RECENT_EMOJIS]
@@ -143,6 +190,11 @@ class SettingsRepository(private val context: Context) {
         prefs[Keys.ENGLISH_WORD_MODE] = s.englishWordMode.name
         prefs[Keys.AUDIO_SOURCE_PREF] = s.audioSourcePreference.name
         prefs[Keys.VAD_STRICTNESS] = s.vadStrictness.name
+        prefs[Keys.SENSITIVITY_PROFILE] = s.sensitivityProfile.name
+        prefs[Keys.NOISE_MODE] = s.noiseMode.name
+        prefs[Keys.SHOW_KEY_BORDERS] = s.showKeyBorders
+        prefs[Keys.ELDER_VOICE_MODE] = s.elderVoiceMode
+        prefs[Keys.LONG_DICTATION_MODE] = s.longDictationMode
         prefs[Keys.ACCESSIBILITY_LARGE] = s.accessibilityLargeMode
         prefs[Keys.CLIPBOARD_ENABLED] = s.clipboardEnabled
         prefs[Keys.CLIPBOARD_MAX_ITEMS] = s.clipboardMaxItems

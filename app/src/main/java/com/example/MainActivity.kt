@@ -113,6 +113,7 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
     val importFeedback by viewModel.importFeedback.collectAsStateWithLifecycle()
     val backupFeedback by viewModel.backupFeedback.collectAsStateWithLifecycle()
     val showClearConfirm by viewModel.showClearConfirm.collectAsStateWithLifecycle()
+    val calibrationUiState by viewModel.calibrationUiState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.SETUP) }
     var showPrivacyScreen by rememberSaveable { mutableStateOf(false) }
@@ -304,6 +305,15 @@ private fun KothaKeyApp(viewModel: KothaKeyViewModel) {
                                 onEnglishWordModeChange = viewModel::setEnglishWordMode,
                                 onAudioSourceChange = viewModel::setAudioSourcePreference,
                                 onVadStrictnessChange = viewModel::setVadStrictness,
+                                onSensitivityProfileChange = viewModel::setSensitivityProfile,
+                                onNoiseModeChange = viewModel::setNoiseMode,
+                                onShowKeyBordersChange = viewModel::setShowKeyBorders,
+                                onElderVoiceModeChange = viewModel::setElderVoiceMode,
+                                onLongDictationModeChange = viewModel::setLongDictationMode,
+                                calibrationUiState = calibrationUiState,
+                                onStartNoiseCalibration = viewModel::startNoiseCalibrationStep,
+                                onStartSpeechCalibration = viewModel::startSpeechCalibrationStep,
+                                onResetCalibration = viewModel::resetVoiceCalibration,
                                 onAccessibilityModeChange = viewModel::setAccessibilityLargeMode,
                                 onClipboardEnabledChange = viewModel::setClipboardEnabled,
                                 onClipboardMaxItemsChange = viewModel::setClipboardMaxItems,

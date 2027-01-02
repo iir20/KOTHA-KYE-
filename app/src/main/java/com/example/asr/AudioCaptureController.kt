@@ -36,6 +36,8 @@ data class DictationUiState(
     val noiseFloorRms: Float = 0f,
     val noiseFloorDbfs: Float = -96f,
     val currentSnrDb: Float = 0f,
+    val currentGain: Float = 1.0f,
+    val distanceHintBn: String = "",
     val gateState: SpeechGateState = SpeechGateState.LISTENING,
     val consecutiveSpeechFrames: Int = 0,
     val validSpeechDurationMs: Long = 0L,
@@ -72,9 +74,11 @@ class AudioCaptureController(
     private val _state = MutableStateFlow(DictationUiState())
     val state: StateFlow<DictationUiState> = _state.asStateFlow()
 
-    private val vad = LocalVadDetector(speechRmsThreshold = 0.026f, minSpeechFrames = 3)
+    private val vad = LocalVadDetector(speechRmsThreshold = 0.008f, minSpeechFrames = 3)
     private var captureJob: Job? = null
     private var timerJob: Job? = null
+    private var activeNoiseSuppressor: NoiseSuppressor? = null
+    private var activeEchoCanceler: AcousticEchoCanceler? = null
 
     @Volatile
     private var stopRequested = false
@@ -107,6 +111,9 @@ class AudioCaptureController(
     fun startDictation(
         sourcePreference: AudioSourcePreference = AudioSourcePreference.AUTO,
         vadStrictness: VadStrictness = VadStrictness.BALANCED,
+        sensitivity: SensitivityProfile = SensitivityProfile.NORMAL,
+        noiseMode: NoiseMode = NoiseMode.QUIET_ROOM,
+        calibration: VoiceCalibrationData = VoiceCalibrationData(),
         onFinalTranscript: (String, DictationMetrics) -> Unit
     ) {
         if (_state.value.isRecording || _state.value.isProcessing || _state.value.isLoadingModel) return
@@ -140,7 +147,16 @@ class AudioCaptureController(
         stopRequested = false
         commitEmitted.set(false)
         vad.reset()
-        val gate = SpeechGate(SpeechGateConfig(strictness = vadStrictness))
+        val gateConfig = SpeechGateConfig(
+            strictness = vadStrictness,
+            sensitivity = sensitivity,
+            noiseMode = noiseMode,
+            calibration = calibration
+        )
+        val gate = SpeechGate(gateConfig)
+        if (calibration.isCalibrated) {
+            gate.agc.reset(calibration.recommendedGain)
+        }
         val memBefore = engine.getCurrentApproxMemoryMb()
 
         _state.update {
@@ -155,9 +171,11 @@ class AudioCaptureController(
                 currentPeak = 0f,
                 currentDbfs = -96f,
                 currentVadScore = 0f,
-                noiseFloorRms = 0f,
-                noiseFloorDbfs = -96f,
+                noiseFloorRms = if (calibration.isCalibrated) calibration.noiseFloorRms else 0f,
+                noiseFloorDbfs = if (calibration.isCalibrated) calibration.noiseFloorDbfs else -96f,
                 currentSnrDb = 0f,
+                currentGain = if (calibration.isCalibrated) calibration.recommendedGain else 1.0f,
+                distanceHintBn = "শুনছি…",
                 gateState = SpeechGateState.LISTENING,
                 consecutiveSpeechFrames = 0,
                 validSpeechDurationMs = 0L,
@@ -216,6 +234,9 @@ class AudioCaptureController(
                 lastReadErr = lastReadErr,
                 gate = gate,
                 strictness = vadStrictness,
+                sensitivity = sensitivity,
+                noiseMode = noiseMode,
+                isCalibrated = calibration.isCalibrated,
                 rejectReason = rejectReason,
                 rejectedCandidate = rejectedCandidate,
                 partialEvents = partialEvents,
@@ -257,7 +278,7 @@ class AudioCaptureController(
                 recorder = opened.first
                 audioSourceUsed = opened.second
                 fellBackToMic = opened.third
-                audioEffectsInfo = inspectAudioEffects(recorder.audioSessionId)
+                audioEffectsInfo = configureAudioEffects(recorder.audioSessionId, noiseMode)
 
                 startWallMs = System.currentTimeMillis()
                 _state.update {
@@ -266,7 +287,8 @@ class AudioCaptureController(
                         isRecording = true,
                         audioSourceName = audioSourceUsed,
                         gateState = SpeechGateState.LISTENING,
-                        statusTextBn = "কথার অপেক্ষায়..."
+                        distanceHintBn = "শুনছি…",
+                        statusTextBn = "শুনছি…"
                     )
                 }
 
@@ -306,7 +328,7 @@ class AudioCaptureController(
                                     recorder = fallback
                                     audioSourceUsed = "MIC"
                                     fellBackToMic = true
-                                    audioEffectsInfo = inspectAudioEffects(fallback.audioSessionId)
+                                    audioEffectsInfo = configureAudioEffects(fallback.audioSessionId, noiseMode)
                                     _state.update { it.copy(audioSourceName = "MIC") }
                                     continue
                                 }
@@ -327,10 +349,20 @@ class AudioCaptureController(
                                 val sr = engine.startSession("bn")
                                 if (sr.isSuccess) {
                                     sessionStarted = true
-                                    // Flush pre-roll chunks so start of first word isn't clipped
+                                    // Flush pre-roll chunks with AGC so the first syllable is clear & unclipped
                                     val preRoll = gate.drainPreRoll()
                                     for (chunk in preRoll) {
-                                        if (audioSourceUsed == "MIC") gate.applyGentleNoiseGate(chunk, chunk.size)
+                                        val chunkStats = vad.analyzeFrame(chunk, chunk.size)
+                                        val chunkSnr = SpeechGate.computeSnrDb(chunkStats.rms, gate.getNoiseFloorRms().coerceAtLeast(0.0012f))
+                                        gate.agc.process(
+                                            samples = chunk,
+                                            count = chunk.size,
+                                            frameRms = chunkStats.rms,
+                                            noiseFloorRms = gate.getNoiseFloorRms(),
+                                            isSpeechLike = chunkStats.vadScore >= gateConfig.effectiveMinStopVadScore(),
+                                            snrDb = chunkSnr,
+                                            calibratedGainHint = if (calibration.isCalibrated) calibration.recommendedGain else null
+                                        )
                                         val ev = engine.pushAudioSamples(chunk, chunk.size)
                                         partialEvents += ev.partialEventCount
                                         commitEvents += ev.commitEventCount
@@ -352,9 +384,16 @@ class AudioCaptureController(
                             }
 
                             if (sessionStarted) {
-                                val sendBuf = if (audioSourceUsed == "MIC") {
-                                    floatBuf.copyOf(readCount).also { gate.applyGentleNoiseGate(it, readCount) }
-                                } else floatBuf
+                                val sendBuf = floatBuf.copyOf(readCount)
+                                val appliedGain = gate.agc.process(
+                                    samples = sendBuf,
+                                    count = readCount,
+                                    frameRms = stats.rms,
+                                    noiseFloorRms = gateDecision.noiseFloorRms,
+                                    isSpeechLike = gateDecision.isSpeechFrame,
+                                    snrDb = gateDecision.snrDb,
+                                    calibratedGainHint = if (calibration.isCalibrated) calibration.recommendedGain else null
+                                )
                                 val events = engine.pushAudioSamples(sendBuf, readCount)
                                 partialEvents += events.partialEventCount
                                 commitEvents += events.commitEventCount
@@ -382,9 +421,10 @@ class AudioCaptureController(
                                 }
 
                                 _state.update { current ->
-                                    val nextBars = current.waveformBars.drop(1) + stats.level.coerceAtLeast(0.08f)
+                                    val visualLevel = (stats.level * 1.35f).coerceIn(0.08f, 1f)
+                                    val nextBars = current.waveformBars.drop(1) + visualLevel
                                     current.copy(
-                                        level = stats.level,
+                                        level = visualLevel,
                                         currentRms = stats.rms,
                                         currentPeak = stats.peak,
                                         currentDbfs = stats.dbfs,
@@ -392,6 +432,8 @@ class AudioCaptureController(
                                         noiseFloorRms = gateDecision.noiseFloorRms,
                                         noiseFloorDbfs = gateDecision.noiseFloorDbfs,
                                         currentSnrDb = gateDecision.snrDb,
+                                        currentGain = appliedGain,
+                                        distanceHintBn = gateDecision.distanceHintBn,
                                         gateState = gateDecision.state,
                                         consecutiveSpeechFrames = gateDecision.consecutiveSpeechFrames,
                                         validSpeechDurationMs = gateDecision.validSpeechDurationMs,
@@ -400,7 +442,7 @@ class AudioCaptureController(
                                         partialEventCount = partialEvents,
                                         commitEventCount = commitEvents,
                                         waveformBars = nextBars,
-                                        statusTextBn = if (gateDecision.isSpeechFrame) "কথা শোনা যাচ্ছে..." else "শুনছি...",
+                                        statusTextBn = if (gateDecision.isSpeechFrame) "কথা পাচ্ছি" else "শুনছি…",
                                         partialText = if (usedPartialStreaming) displayPartial else ""
                                     )
                                 }
@@ -409,9 +451,10 @@ class AudioCaptureController(
 
                         if (!gateDecision.isGateOpen) {
                             _state.update { current ->
-                                val nextBars = current.waveformBars.drop(1) + stats.level.coerceAtLeast(0.08f)
+                                val visualLevel = (stats.level * 1.35f).coerceIn(0.08f, 1f)
+                                val nextBars = current.waveformBars.drop(1) + visualLevel
                                 current.copy(
-                                    level = stats.level,
+                                    level = visualLevel,
                                     currentRms = stats.rms,
                                     currentPeak = stats.peak,
                                     currentDbfs = stats.dbfs,
@@ -419,13 +462,15 @@ class AudioCaptureController(
                                     noiseFloorRms = gateDecision.noiseFloorRms,
                                     noiseFloorDbfs = gateDecision.noiseFloorDbfs,
                                     currentSnrDb = gateDecision.snrDb,
+                                    currentGain = gateDecision.appliedGain,
+                                    distanceHintBn = gateDecision.distanceHintBn,
                                     gateState = gateDecision.state,
                                     consecutiveSpeechFrames = gateDecision.consecutiveSpeechFrames,
                                     validSpeechDurationMs = gateDecision.validSpeechDurationMs,
                                     speechFrames = vad.getSpeechFrameCount(),
                                     totalFrames = vad.getTotalFrameCount(),
                                     waveformBars = nextBars,
-                                    statusTextBn = gateDecision.state.labelBn
+                                    statusTextBn = gateDecision.distanceHintBn
                                 )
                             }
                         }
@@ -572,6 +617,7 @@ class AudioCaptureController(
                 )
             } finally {
                 timerJob?.cancel()
+                releaseAudioEffects()
                 runCatching { recorder?.stop() }
                 runCatching { recorder?.release() }
             }
@@ -624,11 +670,101 @@ class AudioCaptureController(
         }.getOrNull()
     }
 
-    private fun inspectAudioEffects(audioSessionId: Int): String {
+    private fun releaseAudioEffects() {
+        runCatching { activeNoiseSuppressor?.release() }
+        activeNoiseSuppressor = null
+        runCatching { activeEchoCanceler?.release() }
+        activeEchoCanceler = null
+    }
+
+    private fun configureAudioEffects(audioSessionId: Int, noiseMode: NoiseMode): String {
+        releaseAudioEffects()
         val parts = mutableListOf<String>()
-        runCatching { if (NoiseSuppressor.isAvailable()) parts.add("NS-avail") }
-        runCatching { if (AcousticEchoCanceler.isAvailable()) parts.add("AEC-avail") }
+        runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                val ns = NoiseSuppressor.create(audioSessionId)
+                if (ns != null) {
+                    ns.enabled = noiseMode.preferHardwareNs
+                    activeNoiseSuppressor = ns
+                    parts.add(if (ns.enabled) "NS=ON" else "NS=OFF")
+                } else {
+                    parts.add("NS-avail")
+                }
+            }
+        }
+        runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                val aec = AcousticEchoCanceler.create(audioSessionId)
+                if (aec != null) {
+                    aec.enabled = noiseMode != NoiseMode.QUIET_ROOM
+                    activeEchoCanceler = aec
+                    parts.add(if (aec.enabled) "AEC=ON" else "AEC=OFF")
+                } else {
+                    parts.add("AEC-avail")
+                }
+            }
+        }
         return if (parts.isEmpty()) "none(session=$audioSessionId)" else parts.joinToString(",")
+    }
+
+    /**
+     * Samples live mic RMS for per-device calibration (silence or normal voice at 30–40 cm).
+     * Does NOT invoke TinyASR or save any raw audio!
+     */
+    @SuppressLint("MissingPermission")
+    fun sampleCalibrationRms(
+        durationMs: Long,
+        sourcePreference: AudioSourcePreference,
+        onComplete: (meanRms: Float, peakRms: Float) -> Unit
+    ) {
+        if (!hasMicPermission()) {
+            onComplete(0f, 0f)
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val minBuffer = AudioRecord.getMinBufferSize(
+                TinyAsrEngine.SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuffer <= 0) {
+                onComplete(0f, 0f)
+                return@launch
+            }
+            val bufBytes = (minBuffer * 4).coerceAtLeast(6400)
+            val opened = openBestAudioRecord(sourcePreference, bufBytes)
+            if (opened == null) {
+                onComplete(0f, 0f)
+                return@launch
+            }
+            val rec = opened.first
+            val localVad = LocalVadDetector(speechRmsThreshold = 0.008f)
+            val shortBuf = ShortArray(800)
+            val floatBuf = FloatArray(800)
+            val rmsSamples = mutableListOf<Float>()
+            var peakRms = 0f
+            val endAt = System.currentTimeMillis() + durationMs
+            try {
+                while (isActive && System.currentTimeMillis() < endAt) {
+                    val n = rec.read(shortBuf, 0, shortBuf.size, AudioRecord.READ_BLOCKING)
+                    if (n > 0) {
+                        localVad.pcm16ToFloat(shortBuf, floatBuf, n)
+                        val stats = localVad.analyzeFrame(floatBuf, n)
+                        rmsSamples.add(stats.rms)
+                        if (stats.rms > peakRms) peakRms = stats.rms
+                    }
+                }
+            } finally {
+                runCatching { rec.stop() }
+                runCatching { rec.release() }
+            }
+            val sorted = rmsSamples.sorted()
+            val meanRms = if (sorted.isNotEmpty()) {
+                // Use 50th percentile for noise stability or 75th percentile for speech
+                sorted[(sorted.size * 0.6).toInt().coerceAtMost(sorted.lastIndex)]
+            } else 0f
+            onComplete(meanRms, peakRms)
+        }
     }
 
     private fun buildMetrics(
@@ -647,6 +783,9 @@ class AudioCaptureController(
         lastReadErr: Int,
         gate: SpeechGate,
         strictness: VadStrictness,
+        sensitivity: SensitivityProfile,
+        noiseMode: NoiseMode,
+        isCalibrated: Boolean,
         rejectReason: SpeechRejectReason,
         rejectedCandidate: String,
         partialEvents: Int,
@@ -683,6 +822,11 @@ class AudioCaptureController(
             speechRms = gate.getMeanSpeechRms(),
             speechDbfs = gate.getSpeechDbfs(),
             snrDb = gate.getOverallSnrDb(),
+            appliedGain = gate.getAppliedGain(),
+            noiseMode = noiseMode,
+            sensitivityProfile = sensitivity,
+            isCalibrated = isCalibrated,
+            distanceHintBn = gate.getDistanceHintBn(),
             gateState = gate.state,
             vadThreshold = strictness.minStartVadScore,
             consecutiveSpeechFrames = gate.getMaxConsecutiveSpeechFrames(),
