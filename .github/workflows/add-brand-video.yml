@@ -1,0 +1,21 @@
+name: Add brand video to docs
+on:
+  push:
+    branches: [main]
+    paths: [".github/video-trigger"]
+permissions:
+  contents: write
+jobs:
+  add-video:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and commit brand video
+        run: |
+          mkdir -p docs/assets
+          curl -L --fail -o docs/assets/kothakey-brand-video.mp4 "https://muse.ai/files/1367312306466296/1191231630221727/7mdugw1qzuh80eu91x44hmj2/kothakey-messenger.mp4"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/assets/kothakey-brand-video.mp4
+          git commit -m "Add KothaKey brand video to landing page" || echo "no change"
+          git push
